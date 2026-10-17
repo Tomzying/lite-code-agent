@@ -1,0 +1,24 @@
+name: Bug report
+description: Report a reproducible failure
+body:
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include litecode version, Python, OS, model adapter and execution environment. Omit credentials.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps and configuration
+      description: Provide minimal steps and sanitized configuration.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      description: Include relevant sanitized logs; do not attach credentials or private trajectories.
+    validations:
+      required: true

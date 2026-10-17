@@ -1,0 +1,78 @@
+name: Checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: '3.10'
+          - os: macos-latest
+            python: '3.12'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      LITECODE_SILENT_STARTUP: '1'
+      LITECODE_CONFIGURED: 'true'
+      LITECODE_GLOBAL_CONFIG_DIR: ${{ runner.temp }}/litecode-config
+      LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Verify base installation without datasets
+        run: |
+          python -m pip install -e . pytest pytest-asyncio
+          python -c "from importlib.util import find_spec; assert find_spec('datasets') is None"
+          litecode --help
+          litecode-extra --help
+          python -m pytest tests/run/test_optional_benchmarks.py -q
+          python -m pytest tests/run/test_cli_integration.py -k output_file_is_created -q
+      - name: Install development dependencies
+        run: python -m pip install -e '.[dev]'
+      - name: Lint
+        run: python -m ruff check src tests
+      - name: Test core and platform-native execution
+        run: python -m pytest -m 'not external' --cov=litecode_agent --cov-report=term --cov-report=xml:coverage.xml --junitxml=test-results.xml -ra
+      - name: Build distribution packages
+        run: |
+          python -m pip install build
+          python -m build
+          python - <<'PY'
+          from pathlib import Path
+          import tarfile
+          import zipfile
+          for path in Path('dist').iterdir():
+              with (zipfile.ZipFile(path) if path.suffix == '.whl' else tarfile.open(path)) as archive:
+                  names = archive.namelist() if path.suffix == '.whl' else archive.getnames()
+              assert not any(set(Path(name).parts) & {'downloads', 'benchmark-results', '__pycache__', '.venv', 'build'} for name in names)
+              assert any(name.endswith('config/litecode.yaml') for name in names)
+              assert any(name.endswith('config/inspector.tcss') for name in names)
+              assert any(name.endswith('third_party/codex/NOTICE') for name in names)
+          PY
+      - name: Smoke-test installed wheel
+        run: |
+          python -m pip install --force-reinstall --no-deps dist/*.whl
+          python -m pytest tests/run/test_cli_integration.py -k output_file_is_created -q
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: reports-${{ matrix.os }}-py${{ matrix.python }}
+          path: |
+            coverage.xml
+            test-results.xml
+          retention-days: 14

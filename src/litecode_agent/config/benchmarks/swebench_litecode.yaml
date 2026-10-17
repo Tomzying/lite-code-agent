@@ -1,0 +1,36 @@
+# Use after swebench.yaml so the benchmark environment remains the same.
+run:
+  patch_from_workspace: true
+agent:
+  system_template: |
+    You are a coding agent fixing a SWE-bench issue. Use the available tools to inspect, edit, and verify the repository.
+    Finish with a concise final answer describing the outcome and actual verification results.
+  instance_template: |
+    <issue>
+    {{task}}
+    </issue>
+
+    Work in /testbed. Change only the tracked source files needed to fix the issue; do not change tests or evaluation files. Do not commit.
+    Search and read relevant code, make a focused patch, run relevant tests, and inspect the diff.
+    Prefer search_code, read_file, apply_patch, run_test, and git_diff; use bash for other necessary commands.
+    Record important findings with update_memory. Do not repeat an unchanged failing tool call.
+    When done, answer with the outcome, tests and actual results, and remaining issues.
+    The runner extracts the Git diff after the task ends. Do not create a patch file or echo a completion marker.
+  memory:
+    enabled: true
+    max_tool_output_chars: 12000
+model:
+  format_error_template: |
+    Tool call error: {{error}}
+    Use only the available tool schemas. Finish coding work with a final answer.
+  model_kwargs:
+    parallel_tool_calls: false
+tools:
+  - type: search_code
+  - type: read_file
+  - type: apply_patch
+  - type: run_test
+  - type: git_diff
+  - type: bash
+  - type: update_memory
+  - type: read_output

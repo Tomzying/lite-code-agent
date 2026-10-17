@@ -1,0 +1,9 @@
+# Overlay: litecode -c litecode.yaml -c openai_proxy.yaml
+model:
+  model_class: litellm_response
+  model_name: openai/gpt-6.1-sol
+  api_key_env: OPENAI_PROXY_API_KEY
+  cost_tracking: ignore_errors
+  model_kwargs:
+    api_base: https://api.claudecode.net.cn/api/codex/v1
+    max_output_tokens: 32768

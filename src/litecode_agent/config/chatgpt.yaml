@@ -1,0 +1,8 @@
+# Overlay: litecode -c litecode.yaml -c chatgpt.yaml
+model:
+  model_class: openai_response
+  model_name: gpt-6-sol
+  auth:
+    type: chatgpt
+    profile: default
+  max_output_tokens: 32768

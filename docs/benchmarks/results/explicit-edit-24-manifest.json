@@ -1,0 +1,226 @@
+{
+  "benchmark": "explicit-edit-local-pilot",
+  "source_url": "https://github.com/alexshpunt/explicit-edit-benchmark",
+  "source_commit": "88cc7743e4fe99f57e3d1e9a4650288982540975",
+  "upstream_tasks": 226,
+  "selection_rule": "One task from each of 21 families plus CRLF, no-final-newline and quoted-literal cases; 12 plain/12 Unicode. Chosen before model runs.",
+  "selection_sha256": "df39c9389b6965ac3b834581fbf75dbf7a40cdae767d68e90e07f89547f600d5",
+  "tasks": [
+    {
+      "id": "language-replace-10-python-plain",
+      "category": "language-replace",
+      "scale": 10,
+      "scaleUnit": "occurrences",
+      "language": "python",
+      "variant": "plain",
+      "fixtureSha256": "2a24744e49a896651833c682a7c17cddd8711970b56ceff7248a47bdcdb16e12"
+    },
+    {
+      "id": "language-select-10-typescript-unicode",
+      "category": "language-select",
+      "scale": 10,
+      "scaleUnit": "similar-entries",
+      "language": "typescript",
+      "variant": "unicode",
+      "fixtureSha256": "969b83a172bf35ee75584652035f07fb4b9e641424176de439ee2c7cb4bb8bfe"
+    },
+    {
+      "id": "language-insert-1-json-plain",
+      "category": "language-insert",
+      "scale": 1,
+      "scaleUnit": "inserted-entries",
+      "language": "json",
+      "variant": "plain",
+      "fixtureSha256": "3b8d0bdd9db3122879aa3dafd49a5a01611db1463792406087ab55718ea4bf70"
+    },
+    {
+      "id": "unique-1000-unicode",
+      "category": "unique",
+      "scale": 1000,
+      "scaleUnit": "surrounding-routes",
+      "language": "typescript",
+      "variant": "unicode",
+      "fixtureSha256": "e483bf5edf560e7e2260f2cd1caf0285367ee24f17b26fa1bc16cefbb4fdf988"
+    },
+    {
+      "id": "replace-all-10-plain",
+      "category": "replace-all",
+      "scale": 10,
+      "scaleUnit": "occurrences",
+      "language": "typescript",
+      "variant": "plain",
+      "fixtureSha256": "708825411165eabaf10d5827757ab2b4f64bfcb2828f89843e1594528a28ae58"
+    },
+    {
+      "id": "multi-file-10-plain",
+      "category": "multi-file",
+      "scale": 10,
+      "scaleUnit": "files",
+      "language": "typescript",
+      "variant": "plain",
+      "fixtureSha256": "1856c995a4fd07a77e987ead7941dc55b704fc934527bb010e3b0eab7969cb70"
+    },
+    {
+      "id": "select-one-100-unicode",
+      "category": "select-one",
+      "scale": 100,
+      "scaleUnit": "similar-tests",
+      "language": "typescript",
+      "variant": "unicode",
+      "fixtureSha256": "e028ac3326389b2f8a9bd93dcc732c83d6812cc0cce2dbf0a66a99907f2dd6f3"
+    },
+    {
+      "id": "select-subset-10-plain",
+      "category": "select-subset",
+      "scale": 10,
+      "scaleUnit": "similar-tests",
+      "language": "typescript",
+      "variant": "plain",
+      "fixtureSha256": "a6903468eed2b359d0ffd2a82d733961067c1540c21e8a749dfb7549d7badd29"
+    },
+    {
+      "id": "delete-subset-10-unicode",
+      "category": "delete-subset",
+      "scale": 10,
+      "scaleUnit": "similar-tests",
+      "language": "typescript",
+      "variant": "unicode",
+      "fixtureSha256": "a8d741305083c1616079ec13e4f76900ba460c0070ddd3ea28a2067b86892169"
+    },
+    {
+      "id": "insert-subset-10-plain",
+      "category": "insert-subset",
+      "scale": 10,
+      "scaleUnit": "similar-tests",
+      "language": "typescript",
+      "variant": "plain",
+      "fixtureSha256": "28d2997db15fb010fd778df226db8a4f2c3e59bacc7eaa6507955ccc574bc6b7"
+    },
+    {
+      "id": "distinct-edits-10-unicode",
+      "category": "distinct-edits",
+      "scale": 10,
+      "scaleUnit": "files",
+      "language": "typescript",
+      "variant": "unicode",
+      "fixtureSha256": "3f082f9eeb8a8549fc2d0d371fb127e92e356c571683df40bd3ab525bfa90843"
+    },
+    {
+      "id": "literal-1-regex-plain",
+      "category": "literal",
+      "scale": 1,
+      "scaleUnit": "replacement",
+      "language": "text",
+      "variant": "plain",
+      "fixtureSha256": "6b3097aeb9b505ba09d189c09aeae957e77b5fdb0dc1e7012b537ee63760c37d"
+    },
+    {
+      "id": "unicode-fix-1-minus-unicode",
+      "category": "unicode-fix",
+      "scale": 1,
+      "scaleUnit": "replacement",
+      "language": "text",
+      "variant": "unicode",
+      "fixtureSha256": "60401e9c6b3741f9fd8a6bf7cf6e6974aca8d725ac967711019698e33a49bdb6"
+    },
+    {
+      "id": "replace-block-100-plain",
+      "category": "replace-block",
+      "scale": 100,
+      "scaleUnit": "source-table-rows",
+      "language": "typescript",
+      "variant": "plain",
+      "fixtureSha256": "80177ee5e10fc896c0c5e457fc11f37dafda4571c5188b5a4a2119d56dddbb02"
+    },
+    {
+      "id": "delete-block-10-unicode",
+      "category": "delete-block",
+      "scale": 10,
+      "scaleUnit": "source-table-rows",
+      "language": "typescript",
+      "variant": "unicode",
+      "fixtureSha256": "56f0cbf867a186ab80277d5ef4774d6d228adb5e1632351c80f2a64eae06258d"
+    },
+    {
+      "id": "move-block-10-plain",
+      "category": "move-block",
+      "scale": 10,
+      "scaleUnit": "source-table-rows",
+      "language": "typescript",
+      "variant": "plain",
+      "fixtureSha256": "4a7699fe453aaf3afc8a1489dc8977fd4285162b0442f87b7379a8289e07f76a"
+    },
+    {
+      "id": "copy-block-10-unicode",
+      "category": "copy-block",
+      "scale": 10,
+      "scaleUnit": "source-table-rows",
+      "language": "typescript",
+      "variant": "unicode",
+      "fixtureSha256": "7507642c869a5dbe4c438f38542cdc1716e9b30f89c269562bcbbefa17763460"
+    },
+    {
+      "id": "copy-within-10-plain",
+      "category": "copy-within",
+      "scale": 10,
+      "scaleUnit": "source-table-rows",
+      "language": "typescript",
+      "variant": "plain",
+      "fixtureSha256": "e938c77dc57528fd7bdfe18be9951a4e3dda30c1b02dcb24e7bb28db9eb5e1f7"
+    },
+    {
+      "id": "move-between-10-unicode",
+      "category": "move-between",
+      "scale": 10,
+      "scaleUnit": "source-table-rows",
+      "language": "typescript",
+      "variant": "unicode",
+      "fixtureSha256": "b1ea777b52cdeedd23620f120f59f3df1c583309285e99168be813081de25d2f"
+    },
+    {
+      "id": "insert-block-100-plain",
+      "category": "insert-block",
+      "scale": 100,
+      "scaleUnit": "surrounding-table-rows",
+      "language": "typescript",
+      "variant": "plain",
+      "fixtureSha256": "8392bca643aad8789bb4f78898b7203c9fa78352befd870ff6474c2daceb4436"
+    },
+    {
+      "id": "insert-payload-10-unicode",
+      "category": "insert-payload",
+      "scale": 10,
+      "scaleUnit": "inserted-table-rows",
+      "language": "typescript",
+      "variant": "unicode",
+      "fixtureSha256": "97bcd420fd62ec28fa5fe4920eaacc81e2d576a87ce56ca5727d1cbbdcda9888"
+    },
+    {
+      "id": "literal-1-crlf-unicode",
+      "category": "literal",
+      "scale": 1,
+      "scaleUnit": "replacement",
+      "language": "text",
+      "variant": "unicode",
+      "fixtureSha256": "b360e5baf0bfc3625c06cb9c025ea1b2da92593faf8470249b157c091b1c4228"
+    },
+    {
+      "id": "literal-1-no-final-newline-plain",
+      "category": "literal",
+      "scale": 1,
+      "scaleUnit": "replacement",
+      "language": "text",
+      "variant": "plain",
+      "fixtureSha256": "ef3305ece2675cf95ce75e3c0d554957fdeb57e63e597cfa87052ca626b9677c"
+    },
+    {
+      "id": "literal-1-quotes-unicode",
+      "category": "literal",
+      "scale": 1,
+      "scaleUnit": "replacement",
+      "language": "text",
+      "variant": "unicode",
+      "fixtureSha256": "b1b7e887360385323702b5b168c1e825f1b0a6c94d5ec67cef41ade7eafe1445"
+    }
+  ]
+}

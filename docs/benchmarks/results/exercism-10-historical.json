@@ -1,0 +1,63 @@
+{
+  "status": "historical_custom_protocol_not_official_leaderboard",
+  "dataset_commit": "be41e19ae2a8242c1c03a2a16b802da20f41081b",
+  "tasks": 10,
+  "aider": {
+    "valid_for_coding_comparison": false,
+    "reason": "ModuleNotFoundError: No module named 'aider'",
+    "reported_summary": {
+      "tasks": 10,
+      "passed_first": 0,
+      "passed": 0,
+      "infrastructure_errors": 0,
+      "pass_rate": 0.0,
+      "seconds": 0.946243955870159,
+      "input_tokens": null,
+      "output_tokens": null,
+      "reasoning_tokens": null,
+      "cache_read_tokens": null,
+      "cache_write_tokens": null,
+      "model_calls": null,
+      "cost_usd": null,
+      "cost_per_success_usd": null
+    }
+  },
+  "litecode": {
+    "tasks": 10,
+    "passed_first": 9,
+    "passed": 10,
+    "infrastructure_errors": 0,
+    "pass_rate": 1.0,
+    "seconds": 386.73415153915994,
+    "input_tokens": 434748,
+    "output_tokens": 24815,
+    "reasoning_tokens": 12728,
+    "cache_read_tokens": 274432,
+    "cache_write_tokens": null,
+    "model_calls": 86,
+    "cost_usd": 0.321959528,
+    "cost_per_success_usd": 0.0321959528
+  },
+  "pi": {
+    "tasks": 10,
+    "passed_first": 10,
+    "passed": 10,
+    "infrastructure_errors": 0,
+    "pass_rate": 1.0,
+    "seconds": 135.53626304201316,
+    "input_tokens": 110673,
+    "output_tokens": 9783,
+    "reasoning_tokens": 5177,
+    "cache_read_tokens": 89216,
+    "cache_write_tokens": 0,
+    "model_calls": 38,
+    "cost_usd": 0.07098942400000001,
+    "cost_per_success_usd": 0.007098942400000001
+  },
+  "limitations": [
+    "Small custom task sample",
+    "External harness monetary/call budgets are not equivalent",
+    "Aider startup failure invalidates any superiority claim based on its 0/10 score",
+    "Later litecode-only runs are separate experiments, not contemporaneous Pi comparisons"
+  ]
+}

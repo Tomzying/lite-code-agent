@@ -1,0 +1,17 @@
+"""Tests for litecode_agent.__init__."""
+
+import os
+import subprocess
+import sys
+
+
+def test_startup_banner_survives_non_utf8_stdout(tmp_path):
+    """Importing the package must not crash when stdout can't encode the startup banner (e.g. Windows cp1252)."""
+    env = {
+        **os.environ,
+        "PYTHONIOENCODING": "cp1252",
+        "LITECODE_SILENT_STARTUP": "",
+        "LITECODE_GLOBAL_CONFIG_DIR": str(tmp_path),
+    }
+    result = subprocess.run([sys.executable, "-c", "import litecode_agent"], capture_output=True, text=True, env=env)
+    assert result.returncode == 0, result.stderr

@@ -1,0 +1,50 @@
+# Fixed Exercism comparison: current LiteCode product versus its mini-swe-agent baseline.
+# Both arms use the same proxy route and hidden-test harness. Their interaction protocols
+# intentionally differ: mini retains its upstream text-command loop; LiteCode uses tools.
+dataset: ../../../../downloads/exercism-python
+output: ../../../../benchmark-results/litecode-vs-mini-gpt61-proxy-20261017
+workers: 4
+attempts: 2
+task_timeout_seconds: 300
+first_attempt_fraction: 0.55
+test_timeout_seconds: 15
+seed: 42
+limit: 10
+task_ids:
+  - leap
+  - isogram
+  - raindrops
+  - hamming
+  - difference-of-squares
+  - reverse-string
+  - pangram
+  - binary-search
+  - phone-number
+  - roman-numerals
+harnesses:
+  - name: litecode
+    kind: litecode
+    model:
+      model_class: litellm_response
+      model_name: openai/gpt-6.1-sol
+      api_key_env: OPENAI_PROXY_API_KEY
+      cost_tracking: ignore_errors
+      model_kwargs:
+        api_base: https://api.claudecode.net.cn/api/codex/v1
+        max_output_tokens: 32768
+    max_calls: 24
+    cost_limit: 10
+  - name: mini
+    kind: mini
+    source_path: ../../../../../mini-swe-agent/src
+    model:
+      model_class: minisweagent.models.litellm_textbased_model.LitellmTextbasedModel
+      model_name: openai/gpt-6.1-sol
+      model_kwargs:
+        api_base: https://api.claudecode.net.cn/api/codex/v1
+        max_tokens: 32768
+        drop_params: true
+    env:
+      OPENAI_API_KEY: ${OPENAI_PROXY_API_KEY}
+    max_calls: 24
+    cost_limit: 10

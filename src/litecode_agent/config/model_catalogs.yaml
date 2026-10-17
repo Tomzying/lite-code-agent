@@ -1,0 +1,25 @@
+deepseek:
+  provider: deepseek
+  api_base: https://api.deepseek.com
+  api_key_env: DEEPSEEK_API_KEY
+qwen:
+  provider: dashscope
+  api_base: https://dashscope.aliyuncs.com/compatible-mode/v1
+  api_key_env: DASHSCOPE_API_KEY
+openai:
+  provider: openai
+  api_base: https://api.openai.com/v1
+  api_key_env: OPENAI_API_KEY
+openai-proxy:
+  provider: openai
+  api_base: https://api.claudecode.net.cn/api/codex/v1
+  api_key_env: OPENAI_PROXY_API_KEY
+  model_class: litellm_response
+
+chatgpt:
+  provider: openai
+  api_base: https://api.openai.com/v1
+  model_class: openai_response
+  auth:
+    type: chatgpt
+    profile: default

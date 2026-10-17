@@ -1,0 +1,53 @@
+{
+  "status": "historical_pilot_not_current_release_validation",
+  "configured_model": "openai/gpt-6.1-sol",
+  "settings": {
+    "workers": 6,
+    "timeout": 180,
+    "max_calls": 12,
+    "cost_limit": 0.15,
+    "max_tokens": 32768,
+    "protocol": "local adaptation; one session per task, no evaluator feedback; first-edit snapshot before the next model call"
+  },
+  "tool_policy": "Historical newline policy; current defaults differ. Re-run before claiming current-version scores.",
+  "limitations": [
+    "24 fixed tasks, one trial per task/tool, no repeated-run confidence estimate",
+    "Tool interface and executor measured together",
+    "Null usage is unavailable, not zero",
+    "Per-task seconds are summed and are not whole-run wall time"
+  ],
+  "summary": {
+    "apply_patch": {
+      "tasks": 24,
+      "passed": 21,
+      "passed_first_edit": 20,
+      "edit_calls": 25,
+      "edit_failures": 0,
+      "timed_out": 2,
+      "seconds_sum": 2120.5772284979466,
+      "input_tokens": null,
+      "output_tokens": null,
+      "reasoning_tokens": null,
+      "cache_read_tokens": null,
+      "model_calls": 110,
+      "cost_usd": 0.9755849999999999,
+      "cost_per_success_usd": 0.046456428571428565
+    },
+    "apply_unified_diff": {
+      "tasks": 24,
+      "passed": 19,
+      "passed_first_edit": 16,
+      "edit_calls": 27,
+      "edit_failures": 8,
+      "timed_out": 6,
+      "seconds_sum": 2196.3524424597854,
+      "input_tokens": null,
+      "output_tokens": null,
+      "reasoning_tokens": null,
+      "cache_read_tokens": null,
+      "model_calls": 108,
+      "cost_usd": 0.8543186999999999,
+      "cost_per_success_usd": 0.04496414210526315
+    }
+  }
+}

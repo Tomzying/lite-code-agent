@@ -1,0 +1,623 @@
+"""Full-screen shell around the existing synchronous agent."""
+
+import subprocess
+import sys
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
+from queue import Queue
+from threading import Event
+from time import monotonic
+
+from prompt_toolkit.history import FileHistory
+from rich.console import Console
+from rich.rule import Rule
+from rich.style import Style
+from rich.text import Text
+from textual._ansi_sequences import ANSI_SEQUENCES_KEYS
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, VerticalScroll
+from textual.keys import Keys
+from textual.selection import Selection
+from textual.strip import Strip
+from textual.widgets import RichLog, Static, TextArea
+
+from litecode_agent.terminal.clipboard import read_clipboard
+from litecode_agent.terminal.commands import MODES, PAUSE_INPUT, USER_ICON, matching_commands
+from litecode_agent.terminal.theme import (
+    ACCENT,
+    AGENT_COLOR,
+    BACKGROUND,
+    MUTED_COLOR,
+    SELECTION_BACKGROUND,
+    SELECTION_FOREGROUND,
+    TEXT_COLOR,
+    THEME,
+    TOOL_COLOR,
+)
+from litecode_agent.terminal.ui import format_duration, message_parts, notice_block
+
+# Recognize ESC+Return before Textual drops ESC while decoding Alt+control keys.
+if isinstance(ANSI_SEQUENCES_KEYS, dict):
+    ANSI_SEQUENCES_KEYS["\x1b\r"] = (Keys.ControlJ,)
+
+screen_prompt: ContextVar[Callable | None] = ContextVar("screen_prompt", default=None)
+
+
+class ScreenConsole(Console):
+    def __init__(self, screen: "ConversationScreen"):
+        super().__init__(
+            highlight=False,
+            force_terminal=True,
+            color_system="truecolor",
+            theme=THEME,
+        )
+        self.screen = screen
+
+    def print(self, *objects, **kwargs) -> None:
+        self.width = self.screen.message_width
+        with self.capture() as capture:
+            super().print(*objects, **kwargs)
+        self.screen.call_from_thread(self.screen.write_log, Text.from_ansi(capture.get().removesuffix("\n")))
+
+    @contextmanager
+    def status(self, status, **kwargs):
+        previous = self.screen.activity
+        self.screen.call_from_thread(self.screen.set_activity, str(status))
+        try:
+            yield
+        finally:
+            self.screen.call_from_thread(self.screen.set_activity, previous)
+
+    def clear(self, home: bool = True) -> None:
+        self.screen.call_from_thread(self.screen.reset_conversation)
+
+    def rule(self, *args, **kwargs) -> None:
+        self.screen.call_from_thread(self.screen.write_log, Rule(*args, **kwargs))
+
+
+class SelectableHistory(RichLog):
+    def get_selection(self, selection: Selection) -> tuple[str, str]:
+        return selection.extract("\n".join(line.text for line in self.lines)), "\n"
+
+    def selection_updated(self, selection: Selection | None) -> None:
+        if selection is not None:
+            self.app.follow_latest = False
+        self.refresh()
+
+    def render_line(self, y: int) -> Strip:
+        scroll_x, scroll_y = self.scroll_offset
+        row = scroll_y + y
+        if row >= len(self.lines):
+            return Strip.blank(self.scrollable_content_region.width, self.rich_style)
+        text = Text.assemble(*[(segment.text, segment.style) for segment in self.lines[row]])
+        if self.text_selection is not None and (span := self.text_selection.get_span(row)) is not None:
+            start, end = span
+            text.stylize(
+                Style(color=SELECTION_FOREGROUND, bgcolor=SELECTION_BACKGROUND, reverse=False, conceal=False),
+                start,
+                len(text) if end == -1 else end,
+            )
+        return (
+            Strip(text.render(self.app.console))
+            .apply_style(self.rich_style)
+            .apply_offsets(0, row)
+            .crop_extend(scroll_x, scroll_x + self.scrollable_content_region.width, self.rich_style)
+        )
+
+
+class HistoryView(VerticalScroll):
+    def _on_mouse_scroll_up(self, event) -> None:
+        if not event.ctrl and not event.shift:
+            self.app.follow_latest = False
+        super()._on_mouse_scroll_up(event)
+
+    def _on_mouse_scroll_down(self, event) -> None:
+        super()._on_mouse_scroll_down(event)
+        self.call_after_refresh(self.app.resume_at_bottom)
+
+    def _on_scroll_to(self, message) -> None:
+        self.app.follow_latest = False
+        super()._on_scroll_to(message)
+        self.call_after_refresh(self.app.resume_at_bottom)
+
+    def _on_scroll_up(self, event) -> None:
+        self.app.follow_latest = False
+        super()._on_scroll_up(event)
+
+    def _on_scroll_down(self, event) -> None:
+        super()._on_scroll_down(event)
+        self.call_after_refresh(self.app.resume_at_bottom)
+
+
+class TaskInput(TextArea):
+    BINDINGS = [
+        Binding("enter", "submit", show=False, priority=True),
+        Binding("shift+enter,alt+enter", "newline", show=False, priority=True),
+        Binding("ctrl+j", "newline", show=False, priority=True),
+        Binding("ctrl+v", "app.paste_clipboard", show=False, priority=True),
+        Binding("ctrl+n", "next_input", show=False, priority=True),
+        Binding("ctrl+p", "previous_input", show=False, priority=True),
+        Binding("tab", "complete_command", show=False, priority=True),
+        Binding("up", "previous_input", show=False, priority=True),
+        Binding("down", "next_input", show=False, priority=True),
+    ]
+
+    def action_previous_input(self) -> None:
+        if self.app.model_choices:
+            self.app.move_model(-1)
+            return
+        if self.app.command_matches:
+            self.app.move_command(-1)
+            return
+        if self.cursor_location[0] == 0:
+            self.app.recall_input(-1)
+        else:
+            self.action_cursor_up()
+
+    def action_next_input(self) -> None:
+        if self.app.model_choices:
+            self.app.move_model(1)
+            return
+        if self.app.command_matches:
+            self.app.move_command(1)
+            return
+        if self.cursor_location[0] == self.document.line_count - 1:
+            self.app.recall_input(1)
+        else:
+            self.action_cursor_down()
+
+    def on_text_area_changed(self, event: TextArea.Changed) -> None:
+        self.parent.styles.height = min(8, max(3, self.wrapped_document.height + 2))
+        self.app.update_command_menu()
+        self.app.schedule_follow()
+
+    def action_complete_command(self) -> None:
+        self.app.complete_command()
+
+    def action_submit(self) -> None:
+        self.app.last_escape = 0.0
+        if self.app.escape_newline:
+            self.app.escape_newline = False
+            self.insert("\n")
+        else:
+            self.app.submit_input()
+
+    def on_key(self, event) -> None:
+        if event.key == "shift+\r":
+            event.stop()
+            event.prevent_default()
+            self.action_newline()
+            return
+        if event.key not in {"escape", "enter"}:
+            self.app.escape_newline = False
+            self.app.last_escape = 0.0
+
+    def action_newline(self) -> None:
+        self.insert("\n")
+
+
+class ConversationScreen(App):
+    ENABLE_COMMAND_PALETTE = False
+    CSS = (
+        f"$lc-background: {BACKGROUND};\n$lc-accent: {ACCENT};\n$lc-agent: {AGENT_COLOR};\n"
+        f"$lc-text: {TEXT_COLOR};\n$lc-muted: {MUTED_COLOR};\n"
+        """
+    Screen, RichLog, Static, TextArea, Horizontal, VerticalScroll { background: $lc-background; }
+    Screen { padding: 0; }
+    #history { height: 1fr; scrollbar-size: 1 1; }
+    #conversation { height: 1; padding: 0; overflow: hidden hidden; }
+    #composer { height: 3; margin: 0; border-top: solid $lc-accent; border-bottom: solid $lc-accent; }
+    #command-menu { height: auto; max-height: 12; padding: 1 2; margin-bottom: 1; }
+    #prompt { width: 2; height: 1; color: $lc-accent; }
+    #input, #input:focus { height: 1fr; width: 1fr; border: none; padding: 0; }
+    #activity { height: 1; margin-top: 1; padding: 0; color: $lc-muted; text-style: bold; }
+    #environment { height: auto; max-height: 2; padding: 0; color: $lc-text; }
+    #status { height: auto; max-height: 2; padding: 0; color: $lc-muted; }
+    """
+    )
+    BINDINGS = [
+        Binding("escape", "escape", show=False, priority=True),
+        Binding("ctrl+c", "copy_or_stop", show=False, priority=True),
+        Binding("ctrl+shift+c,super+c", "copy_selection", show=False, priority=True),
+        Binding("ctrl+q", "stop", show=False, priority=True),
+        Binding("pageup", "history_up", show=False, priority=True),
+        Binding("pagedown", "history_down", show=False, priority=True),
+    ]
+
+    def __init__(
+        self, execute: Callable, status: Callable[[], str], *, details: str = "", history_path: Path | None = None
+    ):
+        super().__init__()
+        self.execute = execute
+        self.status = status
+        self.details = details
+        self.history_file = FileHistory(history_path) if history_path else None
+        self.history = list(reversed(list(self.history_file.load_history_strings()))) if self.history_file else []
+        self.history_index = len(self.history)
+        self.draft = ""
+        self.activity = "Preparing…"
+        self.activity_started = monotonic()
+        self.executor = ThreadPoolExecutor(max_workers=1)
+        self.result = None
+        self.answers: Queue[str] = Queue()
+        self.follow_latest = True
+        self.follow_pending = False
+        self.waiting = False
+        self.interrupted = Event()
+        self.pause_requested = Event()
+        self.last_escape = 0.0
+        self.escape_newline = False
+        self.output = ScreenConsole(self)
+        self.input_mode = "auto"
+        self.input_kind = "task"
+        self.command_matches = []
+        self.command_index = 0
+        self.dismissed_command = None
+        self.model_choices = []
+        self.model_matches = []
+        self.model_index = 0
+
+    @property
+    def message_width(self) -> int:
+        return max(1, (self.size.width or 80) - 1)
+
+    def compose(self) -> ComposeResult:
+        with HistoryView(id="history"):
+            yield SelectableHistory(id="conversation", wrap=True, min_width=1)
+            yield Static(id="activity", markup=False)
+        yield Static(id="command-menu", markup=False)
+        with Horizontal(id="composer"):
+            yield Static(USER_ICON, id="prompt")
+            yield TaskInput(id="input", placeholder="", read_only=True, show_cursor=False, highlight_cursor_line=False)
+        yield Static(self.details, id="environment", markup=False)
+        yield Static(id="status", markup=False)
+
+    def on_mount(self) -> None:
+        self.theme = "textual-dark"
+        self.query_one("#command-menu").display = False
+        self.set_interval(0.1, self.refresh_status)
+        self.result = self.executor.submit(self.run_session)
+
+    def run_session(self) -> None:
+        token = screen_prompt.set(self.request_input)
+        try:
+            return self.execute()
+        finally:
+            screen_prompt.reset(token)
+            self.call_from_thread(self.exit)
+
+    def request_input(self, *args, **kwargs) -> str:
+        if self.interrupted.is_set():
+            return "/quit"
+        self.call_from_thread(
+            self.enable_input, kwargs.get("mode", "auto"), kwargs.get("input_kind", "task"),
+            kwargs.get("choices"), kwargs.get("selected"),
+        )
+        return self.answers.get()
+
+    def enable_input(
+        self, mode: str = "auto", input_kind: str = "task", choices: list[str] | None = None, selected: str | None = None
+    ) -> None:
+        self.input_mode = mode
+        self.input_kind = input_kind
+        self.model_choices = choices or []
+        self.model_matches = self.model_choices[:]
+        self.model_index = self.model_choices.index(selected) if selected in self.model_choices else 0
+        self.waiting = True
+        if input_kind in {"confirmation", "pause"}:
+            self.set_activity("Waiting for confirmation…" if input_kind == "confirmation" else "Paused…")
+        self.apply_input_mode()
+        editor = self.query_one("#input", TaskInput)
+        editor.disabled = False
+        editor.read_only = False
+        editor.show_cursor = True
+        self.history_index = len(self.history)
+        self.draft = ""
+        editor.focus()
+        self.update_command_menu()
+        self.refresh_status()
+
+    def submit_input(self) -> None:
+        if not self.waiting:
+            return
+        editor = self.query_one("#input", TaskInput)
+        text = editor.text
+        selecting_model = bool(self.model_choices)
+        if selecting_model:
+            if not self.model_matches:
+                return
+            text = self.model_matches[self.model_index]
+        if self.command_matches and text not in {command.name for command in self.command_matches}:
+            self.complete_command()
+            return
+        if not selecting_model and text.strip() and (not self.history or text != self.history[-1]):
+            self.history.append(text)
+            if self.history_file:
+                self.history_file.append_string(text)
+        self.waiting = False
+        self.command_matches = []
+        self.model_choices = []
+        self.model_matches = []
+        self.query_one("#command-menu").display = False
+        editor.load_text("")
+        editor.read_only = True
+        editor.show_cursor = False
+        self.set_activity("Working…")
+        if not selecting_model and text.strip() and not text.lstrip().startswith("/"):
+            self.write_log(Text(""))
+            for part in message_parts("user", text, self.message_width, markdown=False):
+                self.write_log(part)
+        self.answers.put(text)
+        self.refresh_status()
+
+    def apply_input_mode(self) -> None:
+        icon, _, color, _ = MODES[self.input_mode]
+        composer = self.query_one("#composer")
+        composer.styles.border_top = ("solid", color)
+        composer.styles.border_bottom = ("solid", color)
+        self.query_one("#prompt", Static).update(Text(icon, style=color))
+        self.query_one(TaskInput).placeholder = ("Filter sessions by number or name…" if self.input_kind == "session" else "Filter models…") if self.model_choices else ""
+
+    def update_command_menu(self) -> None:
+        editor = self.query_one(TaskInput)
+        if self.model_choices:
+            query = editor.text.casefold()
+            matches = [name for name in self.model_choices if (
+                name.split(" · ", 1)[0] == query if self.input_kind == "session" and query.isdigit()
+                else query in name.casefold()
+            )]
+            if matches != self.model_matches:
+                self.model_index = 0
+            self.model_matches = matches
+            self.command_matches = []
+            menu = self.query_one("#command-menu", Static)
+            menu.display = True
+            title = "Sessions" if self.input_kind == "session" else "Models"
+            text = Text(f"{title} ({len(matches)}) · ↑↓ / Ctrl+N/P · Enter select · Esc cancel\n\n", style=MUTED_COLOR)
+            start = max(0, self.model_index - 4)
+            for index in range(start, min(len(matches), start + 8)):
+                selected = index == self.model_index
+                text.append(f"{'❯' if selected else ' '} {matches[index]}\n",
+                            style=f"bold {SELECTION_FOREGROUND} on {SELECTION_BACKGROUND}" if selected else MUTED_COLOR)
+            if not matches:
+                text.append(f"No matching {title.lower()}. Edit the filter or Esc to cancel.")
+            text.rstrip()
+            menu.update(text)
+            return
+        previous = self.command_matches
+        self.command_matches = (
+            matching_commands(editor.text) if self.waiting and editor.text != self.dismissed_command else []
+        )
+        if editor.text != self.dismissed_command:
+            self.dismissed_command = None
+        if previous != self.command_matches:
+            self.command_index = 0
+        menu = self.query_one("#command-menu", Static)
+        menu.display = bool(self.command_matches)
+        if not self.command_matches:
+            return
+        self.command_index %= len(self.command_matches)
+        text = Text("↑↓ select   Tab complete   Enter confirm   Esc close\n\n", style=MUTED_COLOR)
+        for index, command in enumerate(self.command_matches):
+            selected = index == self.command_index
+            text.append(
+                f"{'❯' if selected else ' '} {command.name:<9} {command.description}\n",
+                style=f"bold {SELECTION_FOREGROUND} on {SELECTION_BACKGROUND}" if selected else MUTED_COLOR,
+            )
+        text.rstrip()
+        menu.update(text)
+
+    def move_command(self, direction: int) -> None:
+        self.command_index = (self.command_index + direction) % len(self.command_matches)
+        self.update_command_menu()
+
+    def move_model(self, direction: int) -> None:
+        if self.model_matches:
+            self.model_index = (self.model_index + direction) % len(self.model_matches)
+        self.update_command_menu()
+
+    def complete_command(self) -> None:
+        if self.command_matches:
+            editor = self.query_one(TaskInput)
+            editor.load_text(self.command_matches[self.command_index].name)
+            editor.move_cursor(editor.document.end)
+
+    def on_text_selected(self) -> None:
+        if self.query_one(SelectableHistory).text_selection is not None:
+            self.action_copy_selection()
+
+    def action_copy_selection(self) -> None:
+        if text := self.screen.get_selected_text():
+            self.copy_to_clipboard(text)
+        else:
+            editor = self.query_one(TaskInput)
+            if editor.selected_text:
+                self.copy_to_clipboard(editor.selected_text)
+
+    def action_paste_clipboard(self) -> None:
+        if not self.waiting or self.input_kind not in {"task", "pause"} or self.model_choices:
+            return
+        try:
+            content = read_clipboard()
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            self.write_log(notice_block("Clipboard", str(error)))
+            return
+        if content:
+            self.query_one(TaskInput).insert(content)
+        else:
+            self.write_log(notice_block("Clipboard", "No text or image found. Copy something and retry."))
+
+    def action_copy_or_stop(self) -> None:
+        editor = self.query_one(TaskInput)
+        if self.screen.get_selected_text() or editor.selected_text:
+            self.action_copy_selection()
+        else:
+            self.action_stop()
+
+    def copy_to_clipboard(self, text: str) -> None:
+        super().copy_to_clipboard(text)
+        if not self.is_headless and sys.platform == "darwin" and Path("/usr/bin/pbcopy").is_file():
+            try:
+                result = subprocess.run(["/usr/bin/pbcopy"], input=text, text=True, capture_output=True, timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                self.notify("System clipboard unavailable; sent copy request to terminal.", severity="warning")
+                return
+            if result.returncode:
+                self.notify("System clipboard unavailable; sent copy request to terminal.", severity="warning")
+                return
+        self.notify("Copied", timeout=2)
+
+    def recall_input(self, direction: int) -> None:
+        if not self.waiting:
+            return
+        editor = self.query_one("#input", TaskInput)
+        if self.history_index == len(self.history):
+            self.draft = editor.text
+        self.history_index = max(0, min(len(self.history), self.history_index + direction))
+        editor.load_text(self.history[self.history_index] if self.history_index < len(self.history) else self.draft)
+        editor.move_cursor(editor.document.end)
+
+    def reset_conversation(self) -> None:
+        log = self.query_one("#conversation", RichLog)
+        log.clear()
+        log.styles.height = 1
+        self.follow_latest = True
+        self.follow_pending = False
+        self.interrupted.clear()
+        self.pause_requested.clear()
+        self.command_matches = []
+        self.model_choices = []
+        self.model_matches = []
+        self.dismissed_command = None
+        self.query_one("#command-menu").display = False
+        self.query_one("#input", TaskInput).load_text("")
+        self.query_one("#history", VerticalScroll).scroll_home(animate=False, immediate=True)
+
+    def write_log(self, content) -> None:
+        log = self.query_one("#conversation", RichLog)
+        log.write(content, expand=isinstance(content, Rule))
+        log.styles.height = max(1, len(log.lines))
+        self.schedule_follow()
+
+    def schedule_follow(self) -> None:
+        if self.follow_latest and not self.follow_pending:
+            self.follow_pending = True
+            self.call_after_refresh(self.follow_after_layout)
+
+    def follow_after_layout(self) -> None:
+        self.follow_pending = False
+        if self.follow_latest:
+            self.query_one("#history", VerticalScroll).scroll_end(animate=False, immediate=True)
+
+    def resume_at_bottom(self) -> None:
+        self.follow_latest = self.query_one("#history", VerticalScroll).is_vertical_scroll_end
+
+    def on_resize(self) -> None:
+        self.schedule_follow()
+
+    def set_activity(self, message: str) -> None:
+        if self.interrupted.is_set():
+            message = "Stopping…"
+        elif self.pause_requested.is_set():
+            message = "Pausing…"
+        if message != self.activity:
+            self.activity = message
+            self.activity_started = monotonic()
+        self.refresh_status()
+
+    def refresh_status(self) -> None:
+        indicator = self.query_one("#activity", Static)
+        visible = not self.waiting or self.input_kind in {"confirmation", "pause"}
+        if indicator.display != visible:
+            indicator.display = visible
+            self.schedule_follow()
+        if visible:
+            elapsed = monotonic() - self.activity_started
+            label = self.activity if self.waiting else self.activity.rstrip("….") + f"{'.' * (1 + int(elapsed / 0.3) % 3):<3}"
+            indicator.update(
+                Text.assemble(("◆ Agent: ", AGENT_COLOR), (f"{label}  {format_duration(elapsed)}", TOOL_COLOR))
+            )
+
+        state = "stopping" if self.interrupted.is_set() else "ready" if self.waiting else "working"
+        left, separator, right = self.status().partition(" | ")
+        suffix = (
+            " · stopping"
+            if state == "stopping"
+            else " · pausing"
+            if self.pause_requested.is_set()
+            else " · paused"
+            if self.waiting and self.input_kind == "pause"
+            else ""
+        )
+        workspace, _, environment = self.details.partition(" · ")
+        primary = Text(workspace, style=f"bold {ACCENT}")
+        if separator:
+            model = Text(right, style=f"bold {ACCENT}")
+            width = max(1, self.size.width)
+            model.truncate(max(1, width - min(16, width // 3) - 2), overflow="ellipsis")
+            primary.truncate(max(1, width - model.cell_len - 2), overflow="ellipsis")
+            primary.append(" " * max(2, width - primary.cell_len - model.cell_len))
+            primary.append_text(model)
+        self.query_one("#environment", Static).update(primary)
+        text = Text(left + suffix + (f" · {environment}" if environment else ""), style=MUTED_COLOR)
+        self.query_one("#status", Static).update(text)
+
+    def action_escape(self) -> None:
+        if self.model_choices:
+            self.model_choices = []
+            self.model_matches = []
+            self.query_one(TaskInput).load_text("")
+            self.submit_input()
+            return
+        now = monotonic()
+        if self.last_escape and now - self.last_escape <= 0.5:
+            self.last_escape = 0.0
+            self.escape_newline = False
+            self.action_pause()
+            return
+        self.last_escape = now
+        if self.command_matches:
+            self.dismissed_command = self.query_one(TaskInput).text
+            self.update_command_menu()
+        else:
+            self.escape_newline = True
+
+    def action_pause(self) -> None:
+        editor = self.query_one(TaskInput)
+        if self.waiting and self.input_kind != "confirmation":
+            editor.load_text("")
+            self.dismissed_command = None
+            self.update_command_menu()
+            editor.focus()
+            return
+        self.pause_requested.set()
+        if self.waiting:
+            self.waiting = False
+            editor.load_text("")
+            editor.read_only = True
+            editor.show_cursor = False
+            self.answers.put(PAUSE_INPUT)
+        self.set_activity("Pausing…")
+
+    def action_stop(self) -> None:
+        if self.model_choices:
+            self.action_escape()
+            return
+        if self.waiting:
+            self.query_one("#input", TaskInput).load_text("/quit")
+            self.submit_input()
+        else:
+            self.interrupted.set()
+            self.set_activity("Stopping…")
+
+    def action_history_up(self) -> None:
+        self.follow_latest = False
+        self.query_one("#history", VerticalScroll).scroll_page_up(animate=False)
+
+    def action_history_down(self) -> None:
+        self.query_one("#history", VerticalScroll).scroll_page_down(animate=False)
+        self.call_after_refresh(self.resume_at_bottom)

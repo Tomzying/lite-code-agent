@@ -1,0 +1,29 @@
+dataset: ../../../../downloads/exercism-python
+output: ../../../../benchmark-results/deepseek-v4-pro-litecode-v6
+workers: 0
+attempts: 2
+task_timeout_seconds: 180
+first_attempt_fraction: 0.55
+test_timeout_seconds: 15
+seed: 42
+limit: 10
+task_ids:
+- leap
+- isogram
+- raindrops
+- hamming
+- difference-of-squares
+- reverse-string
+- pangram
+- binary-search
+- phone-number
+- roman-numerals
+harnesses:
+- name: litecode
+  kind: litecode
+  model:
+    model_name: deepseek/deepseek-v4-pro
+    model_kwargs:
+      max_tokens: 32768
+  max_calls: 12
+  cost_limit: 0.5

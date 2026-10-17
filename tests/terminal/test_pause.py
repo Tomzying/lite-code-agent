@@ -1,0 +1,167 @@
+import asyncio
+import json
+import shlex
+from threading import Event
+
+import pytest
+
+from litecode_agent.agents.interactive import InteractiveAgent
+from litecode_agent.environments.local import LocalEnvironment
+from litecode_agent.models.test_models import DeterministicToolcallModel, make_output, make_toolcall_output
+from litecode_agent.session import load_session
+from litecode_agent.terminal.screen import ConversationScreen, TaskInput
+
+
+async def wait_kind(screen, kind):
+    for _ in range(200):
+        if screen.waiting and screen.input_kind == kind:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"Input did not enter {kind} state")
+
+
+def outputs(marker):
+    args = {"command": "touch " + shlex.quote(str(marker))}
+    action = {"tool_call_id": "pending-1", "name": "bash", "arguments": args}
+    return [
+        make_toolcall_output(
+            "pending",
+            [{"id": "pending-1", "type": "function", "function": {"name": "bash", "arguments": json.dumps(args)}}],
+            [action],
+        ),
+        make_output("新的回复", []),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "confirm"])
+async def test_double_escape_pauses_and_cancels_pending_tools(tmp_path, mode):
+    started, release = Event(), Event()
+
+    class WaitingModel(DeterministicToolcallModel):
+        def query(self, messages, **kwargs):
+            if mode == "auto" and self.current_index == -1:
+                started.set()
+                assert release.wait(5)
+            return super().query(messages, **kwargs)
+
+    marker = tmp_path / "must-not-run"
+    path = tmp_path / "run.json"
+    agent = InteractiveAgent(
+        WaitingModel(outputs=outputs(marker)),
+        LocalEnvironment(),
+        mode=mode,
+        system_template="system",
+        instance_template="{{task}}",
+        output_path=path,
+    )
+    screen = ConversationScreen(lambda: agent.run("original task"), lambda: f"$0 · {mode} | offline")
+    agent.ui.console = screen.output
+    agent.ui.fullscreen = True
+    agent.pause_requested = screen.pause_requested
+    async with screen.run_test(size=(90, 30)) as pilot:
+        if mode == "auto":
+            for _ in range(200):
+                if started.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            assert started.is_set() and not screen.waiting
+        else:
+            await wait_kind(screen, "confirmation")
+            screen.query_one(TaskInput).load_text("discard draft")
+        await pilot.press("escape", "escape")
+        if mode == "auto":
+            assert screen.pause_requested.is_set()
+            release.set()
+        await wait_kind(screen, "pause")
+        assert agent.n_calls == 1 and not marker.exists()
+        assert screen.query_one(TaskInput).text == ""
+        paused = load_session(path)
+        tool_results = [m for m in paused.messages if m.get("role") == "tool"]
+        assert len(tool_results) == 1 and tool_results[0]["extra"]["returncode"] == -1
+        screen.query_one(TaskInput).load_text("改为只解释代码")
+        await pilot.press("enter")
+        await wait_kind(screen, "task")
+        assert agent.n_calls == 2 and agent.cost == 2 and not marker.exists()
+        assert any("改为只解释代码" in m.get("content", "") for m in agent.messages)
+        await pilot.press("enter")
+        await pilot.pause()
+    screen.executor.shutdown(wait=True)
+    assert screen.result.result()["task_status"] == "completed"
+    assert load_session(path).is_completed
+
+
+@pytest.mark.asyncio
+async def test_double_escape_clears_draft_without_submitting():
+    screen = ConversationScreen(lambda: screen.request_input(), lambda: "auto")
+    async with screen.run_test(size=(70, 24)) as pilot:
+        await wait_kind(screen, "task")
+        editor = screen.query_one(TaskInput)
+        editor.load_text("draft to replace")
+        await pilot.press("escape", "escape")
+        assert screen.waiting and editor.text == "" and not screen.pause_requested.is_set()
+        assert screen.answers.empty()
+        editor.load_text("replacement")
+        await pilot.press("enter")
+        await pilot.pause()
+    screen.executor.shutdown(wait=True)
+    assert screen.result.result() == "replacement"
+
+
+def test_pause_between_tools_records_completed_and_cancelled_results(tmp_path):
+    from litecode_agent.terminal.screen import screen_prompt
+    from litecode_agent.tools import ToolRegistry
+    from litecode_agent.tools.bash import BashTool
+
+    pause = Event()
+
+    class PausingBash(BashTool):
+        def run(self, arguments, context):
+            result = super().run(arguments, context)
+            pause.set()
+            return result
+
+    marker = tmp_path / "must-not-run"
+    calls = [
+        {"tool_call_id": "first", "name": "bash", "arguments": {"command": "printf completed"}},
+        {"tool_call_id": "second", "name": "bash", "arguments": {"command": "touch " + shlex.quote(str(marker))}},
+    ]
+    output = make_toolcall_output(
+        "batch",
+        [
+            {
+                "id": c["tool_call_id"],
+                "type": "function",
+                "function": {"name": "bash", "arguments": json.dumps(c["arguments"])},
+            }
+            for c in calls
+        ],
+        calls,
+    )
+    path = tmp_path / "batch.json"
+    agent = InteractiveAgent(
+        DeterministicToolcallModel(outputs=[output, make_output("done", [])]),
+        LocalEnvironment(),
+        tools=ToolRegistry([PausingBash()]),
+        mode="auto",
+        system_template="system",
+        instance_template="{{task}}",
+        output_path=path,
+    )
+    agent.pause_requested = pause
+    answers = iter(["change direction", ""])
+    checkpoints = []
+
+    def answer(*args, **kwargs):
+        if kwargs.get("input_kind") == "pause":
+            checkpoints.append(load_session(path))
+        return next(answers)
+
+    token = screen_prompt.set(answer)
+    try:
+        assert agent.run("task")["task_status"] == "completed"
+    finally:
+        screen_prompt.reset(token)
+    results = [m for m in checkpoints[0].messages if m.get("role") == "tool"]
+    assert [m["extra"]["returncode"] for m in results] == [0, -1]
+    assert not marker.exists() and agent.n_calls == 2

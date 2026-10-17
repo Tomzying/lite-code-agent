@@ -1,0 +1,14 @@
+OpenAI Codex apply-patch
+Copyright 2025 OpenAI
+Source: https://github.com/openai/codex
+Revision: 7a08c5f6271e818d832eb9061dac935936e2b539
+License: Apache-2.0 (see LICENSE and UPSTREAM_NOTICE in this directory).
+
+src/litecode_agent/tools/codex_patch.py is a Python adaptation of apply-patch's
+parser, streaming_parser, seek_sequence, file_update and text_file modules.
+The fixtures under tests/tools/fixtures/codex_patch are copied from that revision.
+The adaptation uses litecode's environment execution and JSON tool interface.
+Unlike the standalone upstream executable, paths must be workspace-relative
+and symlinks are rejected. Environment ID is parsed, but does not route execution
+to a remote environment. Shell-invocation detection and Rust server integration
+are not part of the Python tool; patch execution runs in the selected environment.

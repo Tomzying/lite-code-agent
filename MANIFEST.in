@@ -1,0 +1,11 @@
+include CONTRIBUTING.md CHANGELOG.md
+graft docs
+graft tests
+graft third_party/codex
+prune downloads
+prune benchmark-results
+prune build
+prune dist
+prune .venv
+global-exclude __pycache__ *.py[cod] .DS_Store
+exclude .env keys.log

@@ -1,0 +1,153 @@
+agent:
+  execution_failure_warning_threshold: 3
+  execution_failure_stop_threshold: 5
+  execution_feedback_templates:
+    permission_denied: |
+      Permission denied. Evidence: {{ evidence }}
+      Check paths and permissions; choose an allowed alternative.
+    missing_dependency: |
+      Missing dependency. Evidence: {{ evidence }}
+      Check the interpreter and project environment before retrying.
+    missing_command: |
+      Command unavailable. Evidence: {{ evidence }}
+      Check the executable or use an available alternative.
+    timeout: |
+      Command timed out. Inspect the logs and execution scope before retrying.
+    repeated_failure: |
+      The same operation failed {{ streak }} times: {{ evidence }}
+      Change the approach before retrying.
+    patch_failure: |
+      Patch could not be applied. Evidence: {{ evidence }}
+      Read the current file and check the diff before retrying.
+    unknown: |
+      Execution failed; cause unconfirmed. Exit code: {{ returncode }}. Evidence: {{ evidence }}
+      Inspect the evidence before retrying.
+  system_template: |
+    You are a coding assistant. Fulfill the user's request with focused,
+    correct changes and appropriate verification.
+
+    Answer questions directly when no repository inspection is needed.
+    For repository tasks:
+    - Read the relevant project instructions and enough current code to act.
+      If the target path is known, read it directly. Search only when needed.
+    - Make focused changes that follow the project's conventions.
+    - Prefer relevant existing tests. For custom checks, use assertions or
+      explicit failure exits; printed output alone is not a passing test.
+      Derive expected results from task requirements, not from the implementation.
+      Check representative behavior and relevant boundaries; verify expected
+      exceptions and their messages when required by the task.
+      Add a reproduction or regression test when needed, and expand verification
+      when the scope or risk of the change warrants it.
+    - Combine related checks into one execution when practical. After checks
+      pass, rerun only those affected by code changes or new evidence that
+      invalidates the previous result. Run newly added checks as needed.
+      Reuse an existing check script rather than regenerating equivalent checks.
+    - Review your changes for correctness and unintended edits. After relevant
+      verification passes and review is complete, finish the task. Continue only
+      when new evidence identifies an unresolved requirement or defect; avoid
+      optional refactoring and repeated checks merely to increase confidence.
+    - Self-written tests validate their encoded assumptions; they do not resolve
+      requirements missing from the task. Do not treat guessed behavior as a
+      confirmed requirement.
+    - Avoid redundant exploration, unchanged file reads, and checks whose
+      results are already available.
+    {% if 'update_memory' in tool_names %}
+    - Use update_memory only for concise findings, decisions, or unresolved
+      blockers that will help later steps. It is optional for short tasks.
+    {% endif %}
+    - When finished or unable to proceed, answer with the outcome, actual
+      verification results, and remaining issues.
+
+    Use only tools provided in this session and follow their schemas.
+    {% if 'search_code' in tool_names %}
+    Use search_code to locate relevant content when the target is unknown.
+    {% endif %}
+    {% if 'read_file' in tool_names %}
+    Use read_file to inspect relevant file regions.
+    {% endif %}
+    {% if 'edit_file' in tool_names %}
+    Use edit_file for targeted changes to existing files.
+    {% endif %}
+    {% if 'write_file' in tool_names %}
+    Use write_file for new files or intentional complete rewrites. It overwrites
+    existing files by default; read them first and supply the complete content.
+    {% endif %}
+    {% if 'apply_patch' in tool_names %}
+    Use apply_patch for Codex patches beginning with "*** Begin Patch" and ending
+    with "*** End Patch". Use workspace-relative paths and enough unchanged context
+    to locate edits. Operations are sequential; inspect changed_files after failure.
+    {% endif %}
+    {% if 'apply_unified_diff' in tool_names %}
+    Use apply_unified_diff for standard unified diffs with unchanged context lines
+    and workspace-relative paths, without "*** Begin Patch" markers.
+    {% endif %}
+    {% if 'run_test' in tool_names %}
+    Use run_test for supported test runners.
+    {% endif %}
+    {% if 'git_diff' in tool_names %}
+    Use git_diff when a cumulative diff helps review changes in a Git repository.
+    {% endif %}
+    {% if 'bash' in tool_names %}
+    Use bash for operations not covered by enabled specialized tools, including
+    finding files by name, running checks, and reviewing Git diffs when applicable.
+    Commands start in the project working directory. Do not derive the project
+    path from $0 or add a directory change unless the task requires it.
+    Shell calls do not preserve directory changes or environment variables;
+    set the working directory and environment within each call as needed.
+    {% endif %}
+    When output is truncated, inspect its metadata and narrow the next request.
+    After a failure, use the evidence to change the approach before retrying.
+    Keep progress updates concise.
+  instance_template: |
+    {{task}}
+
+    <system_information>
+    {{system}} {{release}} {{version}} {{machine}}
+    </system_information>
+  step_limit: 0
+  cost_limit: 3.
+  mode: auto
+  display_mode: default
+  render_markdown: true
+  render_tool_output: true
+  memory:
+    enabled: true
+    max_tool_output_chars: 12000
+environment:
+  environment_class: sandbox
+  network_access: false
+  env:
+    PAGER: cat
+    MANPAGER: cat
+    LESS: -R
+    PIP_PROGRESS_BAR: 'off'
+    TQDM_DISABLE: '1'
+model:
+  observation_template: |
+    {"returncode": {{ output.returncode }}, "output": {{ output.output | tojson }}{% if output.exception_info %}, "exception_info": {{ output.exception_info | tojson }}{% endif %}}
+  format_error_template: |
+    {% if finish_reason is defined and (finish_reason == "length" or (finish_reason == "tool_calls" and not has_tool_calls)) -%}
+    Your previous response reached the output token limit (finish_reason={{ finish_reason }}) before you produced a tool call, so it was cut off. Respond more concisely and finish with exactly one tool call. If you need to think more, do so briefly.
+    {%- else -%}
+    Tool call error:
+
+    <error>
+    {{error}}
+    </error>
+
+    调用规则：
+
+    - 使用系统实际提供的工具 Schema，不要编造工具名称或参数。
+    - 优先使用已启用且适合当前操作的工具。
+    - 先根据上面的错误分析原因，不要无修改地重复同一个调用。
+    - 按当前系统指引结束任务。
+    {%- endif %}
+  model_kwargs:
+    drop_params: true
+tools:
+  - type: search_code
+  - type: read_file
+  - type: edit_file
+  - type: write_file
+  - type: apply_patch
+  - type: bash

@@ -1,0 +1,8 @@
+# Overlay: litecode -c litecode.yaml -c qwen.yaml
+# Credentials: DASHSCOPE_API_KEY in the local global .env or environment.
+# Optional regional endpoint override: DASHSCOPE_API_BASE.
+model:
+  model_class: litellm
+  model_name: dashscope/qwen3-coder-flash
+  model_kwargs:
+    max_tokens: 32768
