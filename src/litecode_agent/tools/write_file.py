@@ -2,12 +2,12 @@ from pydantic import Field
 
 from litecode_agent.tools.edit_file import mutate_file
 from litecode_agent.tools.types import ToolArguments, ToolContext, ToolResult
-from litecode_agent.tools.utils import WorkspacePath
+from litecode_agent.tools.utils import MutationText, WorkspacePath
 
 
 class WriteFileArguments(ToolArguments):
     path: WorkspacePath
-    content: str
+    content: MutationText
     overwrite: bool = Field(
         default=True,
         description="Defaults to true: replace existing files with the complete content. Set false to create only.",

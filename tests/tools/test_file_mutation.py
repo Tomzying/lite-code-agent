@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from litecode_agent.tools import ToolArgumentError, get_tools
+from litecode_agent.tools.apply_patch import ApplyPatchTool
 from litecode_agent.tools.apply_unified_diff import ApplyUnifiedDiffArguments, ApplyUnifiedDiffTool
 from litecode_agent.tools.edit_file import EditFileTool
 from litecode_agent.tools.write_file import WriteFileTool
@@ -48,6 +49,71 @@ def test_invalid_edits_never_write(tmp_path: Path, edits: list[dict], error: str
     result = execute(EditFileTool(), {"path": target.name, "edits": edits}, context(tmp_path))
     assert not result.success and error in result.output
     assert target.read_text() == "abc aaa\n" and "changed_files" not in result.metadata
+
+
+def test_edit_diagnostics_report_ambiguous_locations_and_closest_candidate(tmp_path: Path):
+    target = tmp_path / "sample.txt"
+    target.write_bytes(b"same\r\nexpected value\r\nsame\r\n")
+    ambiguous = execute(
+        EditFileTool(),
+        {"path": target.name, "edits": [{"old_text": "same\n", "new_text": "changed\n"}]},
+        context(tmp_path),
+    )
+    missing = execute(
+        EditFileTool(),
+        {"path": target.name, "edits": [{"old_text": "expect value\n", "new_text": "changed\n"}]},
+        context(tmp_path),
+    )
+    assert not ambiguous.success and ambiguous.metadata["reason"] == "ambiguous_match"
+    assert ambiguous.metadata["match_count"] == 2
+    assert ambiguous.metadata["locations"] == [{"line": 1, "column": 1}, {"line": 3, "column": 1}]
+    assert "multiple regions (2 matches)" in ambiguous.output and "line 3, column 1" in ambiguous.output
+    assert not missing.success and missing.metadata["reason"] == "not_found"
+    assert missing.metadata["closest_match"]["line"] == 2 and "Closest candidate starts at line 2" in missing.output
+    assert target.read_bytes() == b"same\r\nexpected value\r\nsame\r\n"
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        (EditFileTool(), {"path": "sample.txt", "edits": [{"old_text": "sa\x02fe", "new_text": "good"}]}),
+        (EditFileTool(), {"path": "sample.txt", "edits": [{"old_text": "safe", "new_text": "bad\x0b"}]}),
+        (WriteFileTool(), {"path": "sample.txt", "content": "bad\x1b"}),
+        (
+            ApplyPatchTool(),
+            {"patch": "*** Begin Patch\n*** Update File: sample.txt\n@@\n-safe\n+bad\x12\n*** End Patch"},
+        ),
+        (ApplyUnifiedDiffTool(), {"patch": "--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-safe\n+bad\x03\n"}),
+    ],
+)
+def test_mutation_tools_reject_malformed_control_characters_before_writing(tmp_path: Path, tool, arguments: dict):
+    target = tmp_path / "sample.txt"
+    target.write_text("safe\n")
+    with pytest.raises(ToolArgumentError, match=r"control character U\+00(?:02|0B|1B|12|03).+corrupted Unicode escape"):
+        execute(tool, arguments, context(tmp_path))
+    assert target.read_text() == "safe\n"
+
+
+def test_edit_preserves_real_unicode_format_characters_and_allowed_whitespace(tmp_path: Path):
+    target = tmp_path / "unicode.txt"
+    target.write_text("alpha\u200bbeta\r\nword\u2060join\told\r\n")
+    assert execute(
+        EditFileTool(),
+        {
+            "path": target.name,
+            "edits": [{"old_text": "word\u2060join\told\n", "new_text": "word\u2060join\tnew\n"}],
+        },
+        context(tmp_path),
+    ).success
+    assert target.read_bytes() == "alpha\u200bbeta\r\nword\u2060join\tnew\r\n".encode()
+
+
+def test_apply_patch_preserves_real_invisible_unicode(tmp_path: Path):
+    target = tmp_path / "unicode.txt"
+    target.write_text("alpha\u200bbeta\nword\u2060join\n")
+    patch = "*** Begin Patch\n*** Update File: unicode.txt\n@@\n-alpha\u200bbeta\n+alpha\u200bgamma\n*** End Patch"
+    assert execute(ApplyPatchTool(), {"patch": patch}, context(tmp_path)).success
+    assert target.read_text() == "alpha\u200bgamma\nword\u2060join\n"
 
 
 def test_write_defaults_to_overwrite_with_optional_create_only_and_no_change(tmp_path: Path):

@@ -5,7 +5,7 @@ import shlex
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from litecode_agent.tools.types import ToolArguments, ToolContext, ToolResult
-from litecode_agent.tools.utils import execute_command, validate_workspace_path
+from litecode_agent.tools.utils import MutationText, execute_command, validate_workspace_path
 
 
 def patch_paths(patch: str) -> list[str]:
@@ -26,7 +26,7 @@ def patch_paths(patch: str) -> list[str]:
 
 
 class ApplyUnifiedDiffArguments(ToolArguments):
-    patch: str = Field(
+    patch: MutationText = Field(
         min_length=1,
         description="Standard unified diff with unchanged context lines. Example:\n--- a/file.py\n+++ b/file.py\n@@ -1,2 +1,2 @@\n-old\n+new\n unchanged\n\nUse workspace-relative paths; do not use *** Begin Patch. Hunk counts are recalculated automatically.",
     )

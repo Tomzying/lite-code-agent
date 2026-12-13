@@ -1,11 +1,14 @@
 import json
+import re
 import shlex
 from pathlib import Path
 
 from pydantic import Field
 
 from litecode_agent.tools.types import ToolArguments, ToolContext, ToolResult
-from litecode_agent.tools.utils import WorkspacePath, execute_command, truncate_output
+from litecode_agent.tools.utils import MutationText, WorkspacePath, execute_command, truncate_output
+
+DIAGNOSTIC_MARKER = "__LITECODE_EDIT_DIAGNOSTIC__="
 
 
 def mutate_file(arguments: ToolArguments, context: ToolContext) -> ToolResult:
@@ -21,12 +24,18 @@ def mutate_file(arguments: ToolArguments, context: ToolContext) -> ToolResult:
         diff, truncation = truncate_output(details.pop("diff"), 10000)
         result.metadata |= details | truncation
         result.output = ("Updated " if details["changed"] else "No changes to ") + str(arguments.path) + "\n" + diff
+    elif marker := re.search(rf"^{DIAGNOSTIC_MARKER}(.+)$", result.output, re.MULTILINE):
+        result.metadata |= json.loads(marker[1])
+        result.output = (result.output[: marker.start()] + result.output[marker.end() :]).strip()
+        result.raw_output = result.output
     return result
 
 
 class TextEdit(ToolArguments):
-    old_text: str = Field(min_length=1, description="Unique text in the original file, without read_file line numbers")
-    new_text: str
+    old_text: MutationText = Field(
+        min_length=1, description="Unique text in the original file, without read_file line numbers"
+    )
+    new_text: MutationText
 
 
 class EditFileArguments(ToolArguments):

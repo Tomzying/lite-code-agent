@@ -10,6 +10,53 @@ import sys
 import tempfile
 from pathlib import Path
 
+DIAGNOSTIC_MARKER = "__LITECODE_EDIT_DIAGNOSTIC__="
+
+
+def location(text: str, offset: int) -> dict[str, int]:
+    prefix = text[:offset].replace("\r\n", "\n").replace("\r", "\n")
+    return {"line": prefix.count("\n") + 1, "column": len(prefix.rsplit("\n", 1)[-1]) + 1}
+
+
+def match_locations(
+    source: str, needle: str, original: str | None = None, offsets: list[int] | None = None
+) -> tuple[int, list[dict[str, int]]]:
+    count = 0
+    locations = []
+    start = source.find(needle)
+    while start >= 0:
+        count += 1
+        if len(locations) < 8:
+            locations.append(
+                location(original, offsets[start]) if original is not None and offsets else location(source, start)
+            )
+        start = source.find(needle, start + 1)
+    return count, locations
+
+
+def closest_candidate(source: str, needle: str) -> dict | None:
+    source_lines = source.splitlines(keepends=True)
+    needle_lines = needle.splitlines(keepends=True)
+    if not source_lines or not needle_lines:
+        return None
+    span = len(needle_lines)
+    candidates = (
+        (
+            difflib.SequenceMatcher(None, needle, "".join(source_lines[index : index + span]), autojunk=False).ratio(),
+            index,
+        )
+        for index in range(max(1, len(source_lines) - span + 1))
+    )
+    similarity, index = max(candidates)
+    preview = "".join(source_lines[index : index + span]).rstrip("\r\n")
+    return {"line": index + 1, "similarity": round(similarity, 3), "preview": preview[:160]}
+
+
+def fail_edit(message: str, **details) -> None:
+    print(message)
+    print(DIAGNOSTIC_MARKER + json.dumps(details, ensure_ascii=False))
+    raise SystemExit(1)
+
 
 def mutate(arguments: dict) -> dict:
     root = Path.cwd().resolve()
@@ -46,10 +93,33 @@ def mutate(arguments: dict) -> dict:
                 source = base
                 start = source.find(needle)
             if start < 0:
-                raise SystemExit(f"edits[{index}].old_text was not found. No changes written.")
-            if source.find(needle, start + 1) >= 0:
-                raise SystemExit(
-                    f"edits[{index}].old_text matches multiple regions; include more context. No changes written."
+                closest = closest_candidate(base, needle)
+                hint = (
+                    f" Closest candidate starts at line {closest['line']} "
+                    f"({closest['similarity']:.0%} similarity): {closest['preview']!r}."
+                    if closest
+                    else ""
+                )
+                fail_edit(
+                    f"edits[{index}].old_text was not found.{hint} Check indentation, line endings, and "
+                    "invisible Unicode, or copy the exact surrounding text. No changes written.",
+                    reason="not_found",
+                    edit_index=index,
+                    closest_match=closest,
+                )
+            match_count, locations = match_locations(
+                source, needle, body if fallback else None, offsets if fallback else None
+            )
+            if match_count > 1:
+                shown = ", ".join(f"line {item['line']}, column {item['column']}" for item in locations)
+                remaining = f", and {match_count - len(locations)} more" if match_count > len(locations) else ""
+                fail_edit(
+                    f"edits[{index}].old_text matches multiple regions ({match_count} matches) at {shown}{remaining}; "
+                    "include more surrounding context so the target is unique. No changes written.",
+                    reason="ambiguous_match",
+                    edit_index=index,
+                    match_count=match_count,
+                    locations=locations,
                 )
             end = start + len(needle)
             replacement = edit["new_text"]

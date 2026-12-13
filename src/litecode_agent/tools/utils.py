@@ -17,6 +17,21 @@ def validate_workspace_path(path: str) -> str:
 WorkspacePath = Annotated[str, AfterValidator(validate_workspace_path)]
 
 
+def validate_mutation_text(text: str) -> str:
+    for offset, character in enumerate(text):
+        if ord(character) < 32 and character not in "\t\n\r":
+            if character == "\x00":
+                raise ValueError(f"must not contain NUL characters (U+0000 at offset {offset})")
+            raise ValueError(
+                f"must not contain control character U+{ord(character):04X} at offset {offset}; "
+                "this may be a corrupted Unicode escape"
+            )
+    return text
+
+
+MutationText = Annotated[str, AfterValidator(validate_mutation_text)]
+
+
 def checked_path_command(path: str, body: str) -> str:
     return (
         f"root=$(pwd -P)\ntarget=$(realpath -- {shlex.quote(path)}) || exit 2\n"
@@ -64,4 +79,4 @@ def execute_command(
     )
 
 
-__all__ = ["WorkspacePath", "checked_path_command", "execute_command", "truncate_output"]
+__all__ = ["MutationText", "WorkspacePath", "checked_path_command", "execute_command", "truncate_output"]

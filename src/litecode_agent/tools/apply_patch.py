@@ -3,15 +3,15 @@ import re
 import shlex
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from litecode_agent.tools.codex_patch import RESULT_MARKER
 from litecode_agent.tools.types import ToolArguments, ToolContext, ToolResult
-from litecode_agent.tools.utils import execute_command
+from litecode_agent.tools.utils import MutationText, execute_command
 
 
 class ApplyPatchArguments(ToolArguments):
-    patch: str = Field(
+    patch: MutationText = Field(
         min_length=1,
         description=(
             "Codex patch text, beginning with *** Begin Patch and ending with *** End Patch. "
@@ -22,13 +22,6 @@ class ApplyPatchArguments(ToolArguments):
             "*** Begin Patch\n*** Update File: app.py\n@@ def main():\n-    old()\n+    new()\n*** End Patch"
         ),
     )
-
-    @field_validator("patch")
-    @classmethod
-    def reject_nul(cls, patch: str) -> str:
-        if "\x00" in patch:
-            raise ValueError("patch must not contain NUL characters")
-        return patch
 
 
 class ApplyPatchToolConfig(BaseModel):

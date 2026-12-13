@@ -116,7 +116,7 @@ def test_interactive_direct_answer_is_displayed_once():
     agent = InteractiveAgent(
         DeterministicToolcallModel(outputs=[make_toolcall_output("你好，我是 LiteCode。", [], [])]),
         RecordingEnvironment(),
-        **agent_config(output_path=None, mode="auto", confirm_exit=False),
+        **agent_config(output_path=None, confirm_exit=False),
     )
     agent.ui = TerminalUI("default", Console(file=output, color_system=None, width=100))
     assert agent.run("你叫什么？")["exit_status"] == "Answered"
