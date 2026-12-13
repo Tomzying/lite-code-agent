@@ -26,7 +26,7 @@ from textual.strip import Strip
 from textual.widgets import RichLog, Static, TextArea
 
 from litecode_agent.terminal.clipboard import read_clipboard
-from litecode_agent.terminal.commands import MODES, PAUSE_INPUT, USER_ICON, matching_commands
+from litecode_agent.terminal.commands import MODES, USER_ICON, matching_commands
 from litecode_agent.terminal.theme import (
     ACCENT,
     AGENT_COLOR,
@@ -172,6 +172,7 @@ class TaskInput(TextArea):
 
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         self.parent.styles.height = min(8, max(3, self.wrapped_document.height + 2))
+        self.app.update_input_mode()
         self.app.update_command_menu()
         self.app.schedule_follow()
 
@@ -294,22 +295,24 @@ class ConversationScreen(App):
         if self.interrupted.is_set():
             return "/quit"
         self.call_from_thread(
-            self.enable_input, kwargs.get("mode", "auto"), kwargs.get("input_kind", "task"),
-            kwargs.get("choices"), kwargs.get("selected"),
+            self.enable_input,
+            kwargs.get("input_kind", "task"),
+            kwargs.get("choices"),
+            kwargs.get("selected"),
         )
         return self.answers.get()
 
     def enable_input(
-        self, mode: str = "auto", input_kind: str = "task", choices: list[str] | None = None, selected: str | None = None
+        self, input_kind: str = "task", choices: list[str] | None = None, selected: str | None = None
     ) -> None:
-        self.input_mode = mode
+        self.input_mode = "auto"
         self.input_kind = input_kind
         self.model_choices = choices or []
         self.model_matches = self.model_choices[:]
         self.model_index = self.model_choices.index(selected) if selected in self.model_choices else 0
         self.waiting = True
-        if input_kind in {"confirmation", "pause"}:
-            self.set_activity("Waiting for confirmation…" if input_kind == "confirmation" else "Paused…")
+        if input_kind == "pause":
+            self.set_activity("Paused…")
         self.apply_input_mode()
         editor = self.query_one("#input", TaskInput)
         editor.disabled = False
@@ -327,6 +330,9 @@ class ConversationScreen(App):
         editor = self.query_one("#input", TaskInput)
         text = editor.text
         selecting_model = bool(self.model_choices)
+        shell_input = not selecting_model and self.input_kind in {"task", "pause"} and text.startswith("!")
+        if shell_input and not text[1:].strip():
+            return
         if selecting_model:
             if not self.model_matches:
                 return
@@ -347,7 +353,7 @@ class ConversationScreen(App):
         editor.read_only = True
         editor.show_cursor = False
         self.set_activity("Working…")
-        if not selecting_model and text.strip() and not text.lstrip().startswith("/"):
+        if not selecting_model and not shell_input and text.strip() and not text.lstrip().startswith("/"):
             self.write_log(Text(""))
             for part in message_parts("user", text, self.message_width, markdown=False):
                 self.write_log(part)
@@ -360,16 +366,34 @@ class ConversationScreen(App):
         composer.styles.border_top = ("solid", color)
         composer.styles.border_bottom = ("solid", color)
         self.query_one("#prompt", Static).update(Text(icon, style=color))
-        self.query_one(TaskInput).placeholder = ("Filter sessions by number or name…" if self.input_kind == "session" else "Filter models…") if self.model_choices else ""
+        self.query_one(TaskInput).placeholder = (
+            ("Filter sessions by number or name…" if self.input_kind == "session" else "Filter models…")
+            if self.model_choices
+            else ""
+        )
+
+    def update_input_mode(self) -> None:
+        if not self.waiting or self.model_choices:
+            return
+        editor = self.query_one(TaskInput)
+        mode = "human" if self.input_kind in {"task", "pause"} and editor.text.startswith("!") else "auto"
+        if mode != self.input_mode:
+            self.input_mode = mode
+            self.apply_input_mode()
 
     def update_command_menu(self) -> None:
         editor = self.query_one(TaskInput)
         if self.model_choices:
             query = editor.text.casefold()
-            matches = [name for name in self.model_choices if (
-                name.split(" · ", 1)[0] == query if self.input_kind == "session" and query.isdigit()
-                else query in name.casefold()
-            )]
+            matches = [
+                name
+                for name in self.model_choices
+                if (
+                    name.split(" · ", 1)[0] == query
+                    if self.input_kind == "session" and query.isdigit()
+                    else query in name.casefold()
+                )
+            ]
             if matches != self.model_matches:
                 self.model_index = 0
             self.model_matches = matches
@@ -381,8 +405,10 @@ class ConversationScreen(App):
             start = max(0, self.model_index - 4)
             for index in range(start, min(len(matches), start + 8)):
                 selected = index == self.model_index
-                text.append(f"{'❯' if selected else ' '} {matches[index]}\n",
-                            style=f"bold {SELECTION_FOREGROUND} on {SELECTION_BACKGROUND}" if selected else MUTED_COLOR)
+                text.append(
+                    f"{'❯' if selected else ' '} {matches[index]}\n",
+                    style=f"bold {SELECTION_FOREGROUND} on {SELECTION_BACKGROUND}" if selected else MUTED_COLOR,
+                )
             if not matches:
                 text.append(f"No matching {title.lower()}. Edit the filter or Esc to cancel.")
             text.rstrip()
@@ -531,13 +557,17 @@ class ConversationScreen(App):
 
     def refresh_status(self) -> None:
         indicator = self.query_one("#activity", Static)
-        visible = not self.waiting or self.input_kind in {"confirmation", "pause"}
+        visible = not self.waiting or self.input_kind == "pause"
         if indicator.display != visible:
             indicator.display = visible
             self.schedule_follow()
         if visible:
             elapsed = monotonic() - self.activity_started
-            label = self.activity if self.waiting else self.activity.rstrip("….") + f"{'.' * (1 + int(elapsed / 0.3) % 3):<3}"
+            label = (
+                self.activity
+                if self.waiting
+                else self.activity.rstrip("….") + f"{'.' * (1 + int(elapsed / 0.3) % 3):<3}"
+            )
             indicator.update(
                 Text.assemble(("◆ Agent: ", AGENT_COLOR), (f"{label}  {format_duration(elapsed)}", TOOL_COLOR))
             )
@@ -588,19 +618,13 @@ class ConversationScreen(App):
 
     def action_pause(self) -> None:
         editor = self.query_one(TaskInput)
-        if self.waiting and self.input_kind != "confirmation":
+        if self.waiting:
             editor.load_text("")
             self.dismissed_command = None
             self.update_command_menu()
             editor.focus()
             return
         self.pause_requested.set()
-        if self.waiting:
-            self.waiting = False
-            editor.load_text("")
-            editor.read_only = True
-            editor.show_cursor = False
-            self.answers.put(PAUSE_INPUT)
         self.set_activity("Pausing…")
 
     def action_stop(self) -> None:

@@ -23,9 +23,14 @@ async def test_task_timer_resets_on_submission_and_freezes_between_tasks(tmp_pat
     from litecode_agent.environments.local import LocalEnvironment
     from litecode_agent.models.test_models import DeterministicModel, make_output
 
-    agent = InteractiveAgent(DeterministicModel(outputs=[make_output("one", [], 0), make_output("two", [], 0)]),
-                             LocalEnvironment(cwd=str(tmp_path)), system_template="system", instance_template="{{task}}",
-                             cost_limit=0, mode="auto", output_path=tmp_path / "session.json")
+    agent = InteractiveAgent(
+        DeterministicModel(outputs=[make_output("one", [], 0), make_output("two", [], 0)]),
+        LocalEnvironment(cwd=str(tmp_path)),
+        system_template="system",
+        instance_template="{{task}}",
+        cost_limit=0,
+        output_path=tmp_path / "session.json",
+    )
     agent._start_time -= 1000
     before_first = time.monotonic()
     screen = ConversationScreen(lambda: agent.run("first"), lambda: "test")
@@ -63,7 +68,7 @@ async def test_activity_shows_nested_phases_and_does_not_reset_on_refresh():
             advance.wait(5)
             with screen.output.status("Compacting…"):
                 finish.wait(5)
-        return screen.request_input(input_kind="confirmation")
+        return screen.request_input(input_kind="pause")
 
     screen = ConversationScreen(execute, lambda: "test")
     async with screen.run_test(size=(80, 25)) as pilot:
@@ -89,7 +94,7 @@ async def test_activity_shows_nested_phases_and_does_not_reset_on_refresh():
             assert "Compacting" in indicator.content.plain and screen.activity_started > started
             finish.set()
             await wait_for_input(screen)
-            assert screen.activity == "Waiting for confirmation…" and indicator.display
+            assert screen.activity == "Paused…" and indicator.display
         finally:
             advance.set()
             finish.set()
@@ -102,9 +107,11 @@ async def test_activity_shows_nested_phases_and_does_not_reset_on_refresh():
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("width",), [(48,), (100,)])  # noqa: PT006
 async def test_footer_keeps_workspace_and_model_primary_when_narrow(width):
-    screen = ConversationScreen(lambda: screen.request_input(),
-                                lambda: "plan/unknown cost · ≈ 20%/60k · auto | openai/gpt-6-sol",
-                                details="~/Downloads/Workspace/a-very-long-project-name · Seatbelt · net blocked")
+    screen = ConversationScreen(
+        lambda: screen.request_input(),
+        lambda: "plan/unknown cost · ≈ 20%/60k · auto | openai/gpt-6-sol",
+        details="~/Downloads/Workspace/a-very-long-project-name · Seatbelt · net blocked",
+    )
     async with screen.run_test(size=(width, 22)) as pilot:
         await wait_for_input(screen)
         await pilot.pause()
@@ -189,7 +196,6 @@ async def test_real_agent_continues_saves_and_restores_prompt_routing(tmp_path):
         LocalEnvironment(cwd=str(tmp_path)),
         system_template="You are a helpful assistant.",
         instance_template="{{ task }}",
-        mode="auto",
         cost_limit=0,
         output_path=tmp_path / "session.json",
     )
@@ -221,11 +227,12 @@ async def test_resumed_task_echoes_once_and_repeated_input_still_runs(tmp_path):
 
     path = tmp_path / "session.json"
     agent = InteractiveAgent(
-        DeterministicModel(outputs=[make_output("old answer", []), make_output("first", []), make_output("second", [])]),
+        DeterministicModel(
+            outputs=[make_output("old answer", []), make_output("first", []), make_output("second", [])]
+        ),
         LocalEnvironment(cwd=str(tmp_path)),
         system_template="system",
         instance_template="{{task}}",
-        mode="auto",
         confirm_exit=False,
         output_path=path,
     )
@@ -402,7 +409,7 @@ async def test_startup_header_is_not_rendered_at_zero_widget_width():
     def execute():
         ui = TerminalUI(output=screen.output)
         ui.fullscreen = True
-        ui.session(version="0.1.0", model="example-model", environment="sandbox", agent_mode="auto")
+        ui.session(version="0.1.0", model="example-model", environment="sandbox")
         ui.task("A short startup message")
         return screen.request_input()
 

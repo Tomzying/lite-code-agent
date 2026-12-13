@@ -24,17 +24,35 @@ def make_agent(model=None, **kwargs):
 
 
 @pytest.mark.asyncio
-async def test_menu_filters_navigates_and_mode_presentation():
-    screen = ConversationScreen(lambda: screen.request_input(mode="human"), lambda: "test")
+async def test_bang_switches_shell_presentation_and_slash_menu_omits_removed_commands():
+    answers = []
+
+    def execute():
+        answers.append(screen.request_input())
+        answers.append(screen.request_input())
+        return answers
+
+    screen = ConversationScreen(execute, lambda: "test")
     async with screen.run_test(size=(90, 30)) as pilot:
         for _ in range(100):
             if screen.waiting:
                 break
             await pilot.pause()
         editor = screen.query_one(TaskInput)
-        assert str(screen.query_one("#prompt", Static).render()) == "$"
+        assert str(screen.query_one("#prompt", Static).render()) == "❯"
         assert editor.placeholder == "" and not screen.query_one("#composer").border_title
         assert not screen.query("#keys")
+        await pilot.press("!")
+        await pilot.pause()
+        assert str(screen.query_one("#prompt", Static).render()) == "$"
+        await pilot.press("backspace")
+        await pilot.pause()
+        assert str(screen.query_one("#prompt", Static).render()) == "❯"
+        await pilot.press("!", "p", "w", "d", "enter")
+        for _ in range(100):
+            if screen.waiting and answers:
+                break
+            await pilot.pause()
         await pilot.press("/")
         await pilot.pause()
         assert screen.query_one("#command-menu").display
@@ -43,9 +61,6 @@ async def test_menu_filters_navigates_and_mode_presentation():
             "/resume",
             "/model",
             "/name",
-            "/auto",
-            "/confirm",
-            "/shell",
             "/help",
             "/quit",
             "/login",
@@ -58,16 +73,16 @@ async def test_menu_filters_navigates_and_mode_presentation():
         await pilot.press("escape")
         await pilot.pause()
         assert not screen.query_one("#command-menu").display and screen.waiting
-        editor.load_text("/conf")
+        editor.load_text("/he")
         await pilot.pause()
-        assert [c.name for c in screen.command_matches] == ["/confirm"]
+        assert [c.name for c in screen.command_matches] == ["/help"]
         await pilot.press("enter")
         await pilot.pause()
-        assert editor.text == "/confirm" and screen.waiting
+        assert editor.text == "/help" and screen.waiting
         await pilot.press("enter")
         await pilot.pause()
     screen.executor.shutdown(wait=True)
-    assert screen.result.result() == "/confirm"
+    assert screen.result.result() == ["!pwd", "/help"]
     assert not matching_commands("hello /model") and not matching_commands("/model provider/name")
 
 
@@ -78,8 +93,6 @@ def test_dispatch_model_switch_and_response_adapter_preserve_state():
     )
     a.messages = [{"role": "user", "content": "keep this"}]
     a.cost = 0.4
-    for command, mode in [("/shell", "human"), ("/confirm", "confirm"), ("/auto", "auto")]:
-        assert a.handle_command(command) == ("" if command == "/auto" else command) and a.config.mode == mode
     for old in ["/u", "/c", "/a", "/h", "/q", "/m"]:
         assert a.handle_command(old) == ""
     assert a.handle_command("/model offline/two") == "/model"
@@ -97,7 +110,11 @@ async def test_model_picker_navigation_filter_confirmation_and_cancel(cancel):
     selected = []
 
     def execute():
-        selected.append(screen.request_input(input_kind="model", choices=[f"proxy/model-{i}" for i in range(20)], selected="proxy/model-0"))
+        selected.append(
+            screen.request_input(
+                input_kind="model", choices=[f"proxy/model-{i}" for i in range(20)], selected="proxy/model-0"
+            )
+        )
         selected.append(screen.request_input(input_kind="model", choices=["one", "two"], selected="one"))
         return screen.request_input()
 
@@ -152,7 +169,7 @@ def test_independent_sessions_validation_and_resume_signal(tmp_path):
 
 def test_completed_checkpoint_is_saved_before_next_prompt(tmp_path):
     path = tmp_path / "checkpoint.traj.json"
-    a = make_agent(DeterministicModel(outputs=[make_output("done", [])]), output_path=path, mode="auto")
+    a = make_agent(DeterministicModel(outputs=[make_output("done", [])]), output_path=path)
     checkpoints = []
 
     def next_input(*args, **kwargs):
@@ -169,42 +186,9 @@ def test_completed_checkpoint_is_saved_before_next_prompt(tmp_path):
     assert json.loads(path.read_text())["messages"][-1]["extra"]["task_status"] == "completed"
 
 
-def test_switch_model_during_confirmation_cancels_old_call(tmp_path):
-    from litecode_agent.models.test_models import DeterministicToolcallModel, make_toolcall_output
-
-    call = {"tool_call_id": "call-1", "name": "bash", "arguments": {"command": "printf model-requeried"}}
-    output = make_toolcall_output(
-        "inspect",
-        [
-            {
-                "id": "call-1",
-                "type": "function",
-                "function": {"name": "bash", "arguments": json.dumps(call["arguments"])},
-            }
-        ],
-        [call],
-    )
-    a = make_agent(
-        DeterministicToolcallModel(outputs=[output, make_output("done", [])]),
-        mode="confirm",
-        output_path=tmp_path / "run.json",
-    )
-    inputs = iter(["/model new-offline-model", "", ""])
-    token = screen_prompt.set(lambda *args, **kwargs: next(inputs))
-    try:
-        assert a.run("task")["task_status"] == "completed"
-    finally:
-        screen_prompt.reset(token)
-    results = [m for m in a.messages if m.get("role") == "tool"]
-    assert len(results) == 2
-    assert results[0]["extra"]["returncode"] == -1 and results[1]["extra"]["returncode"] == 0
-    assert "model-requeried" in results[1]["content"]
-    assert a.n_calls == 3 and a.cost == 3 and a.model.config.model_name == "new-offline-model"
-
-
 def test_quit_after_completion_keeps_completed_status(tmp_path):
     path = tmp_path / "completed.json"
-    a = make_agent(DeterministicModel(outputs=[make_output("done", [])]), output_path=path, mode="auto")
+    a = make_agent(DeterministicModel(outputs=[make_output("done", [])]), output_path=path)
     token = screen_prompt.set(lambda *args, **kwargs: "/quit")
     try:
         assert a.run("task")["exit_status"] == "UserInterruption"
@@ -218,9 +202,15 @@ def test_quit_after_completion_keeps_completed_status(tmp_path):
 async def test_resume_picker_keeps_invalid_filters_and_duplicate_names_out_of_chat(tmp_path):
     first, second, current = (tmp_path / name for name in ("first.traj.json", "second.traj.json", "current.traj.json"))
     for path, model in ((first, "offline/first"), (second, "offline/second")):
-        write_trajectory(path, {"trajectory_format": "lite-code-agent-1", "messages": [{"role": "user", "content": "old"}],
-                                "session": {"title": "resume-selector-duplicate"},
-                                "info": {"config": {"model": {"model_name": model}}}})
+        write_trajectory(
+            path,
+            {
+                "trajectory_format": "lite-code-agent-1",
+                "messages": [{"role": "user", "content": "old"}],
+                "session": {"title": "resume-selector-duplicate"},
+                "info": {"config": {"model": {"model_name": model}}},
+            },
+        )
     agent = make_agent(output_path=current)
     agent.messages = [{"role": "user", "content": "current conversation"}]
     selected = []

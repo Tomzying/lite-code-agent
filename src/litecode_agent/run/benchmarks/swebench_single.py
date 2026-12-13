@@ -35,7 +35,7 @@ Examples:
 
 [bold green]-c swebench.yaml -c model.model_kwargs.temperature=0.5[/bold green]
 
-[bold green]-c swebench.yaml -c swebench_litecode.yaml -c agent.mode=auto[/bold green]
+[bold green]-c swebench.yaml -c swebench_litecode.yaml -c agent.cost_limit=5[/bold green]
 """
 
 
@@ -49,8 +49,6 @@ def main(
     model_class: str | None = typer.Option(None, "--model-class", help="Model class to use (e.g., 'anthropic' or 'litecode_agent.models.anthropic.AnthropicModel')", rich_help_panel="Advanced"),
     agent_class: str | None = typer.Option(None, "--agent-class", help="Agent class to use (e.g., 'interactive' or 'litecode_agent.agents.interactive.InteractiveAgent')", rich_help_panel="Advanced"),
     environment_class: str | None = typer.Option(None, "--environment-class", help="Environment class to use (e.g., 'docker' or 'litecode_agent.environments.docker.DockerEnvironment')", rich_help_panel="Advanced"),
-    auto_approve: bool = typer.Option(False, "-a", "--auto-approve", help="Run tools without confirmation"),
-    yolo: bool = typer.Option(False, "--yolo", help="Legacy alias for --auto-approve", hidden=True),
     cost_limit: float | None = typer.Option(None, "-l", "--cost-limit", help="Cost limit. Set to 0 to disable."),
     config_spec: list[str] = typer.Option([str(DEFAULT_CONFIG_FILE)], "-c", "--config", help=_CONFIG_SPEC_HELP_TEXT, rich_help_panel="Basic"),
     exit_immediately: bool = typer.Option(False, "--exit-immediately", help="Exit immediately when the agent wants to finish instead of prompting.", rich_help_panel="Advanced"),
@@ -73,7 +71,6 @@ def main(
     configs.append({
         "agent": {
             "agent_class": agent_class or UNSET,
-            "mode": "auto" if auto_approve is True or yolo is True else UNSET,
             "cost_limit": cost_limit if cost_limit is not None else UNSET,
             "confirm_exit": False if exit_immediately is True else UNSET,
             "output_path": output or UNSET,

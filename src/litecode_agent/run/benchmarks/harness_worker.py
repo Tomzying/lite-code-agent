@@ -45,7 +45,7 @@ def run_litecode(payload: dict) -> dict:
 
     config = recursive_merge(get_config_from_spec("litecode.yaml"), payload.get("config", {}))
     config["agent"].pop("agent_class", None)
-    for key in ("mode", "confirm_exit", "render_markdown", "render_tool_output", "display_mode", "whitelist_actions"):
+    for key in ("confirm_exit", "render_markdown", "render_tool_output", "display_mode"):
         config["agent"].pop(key, None)
     config["agent"] |= {
         "output_path": payload["trajectory"],

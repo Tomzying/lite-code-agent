@@ -96,7 +96,6 @@ def test_cli_switch_saves_original_and_resumes_completed_session(tmp_path):
         system_template="system",
         instance_template="{{task}}",
         output_path=saved,
-        mode="auto",
         confirm_exit=False,
     )
     assert old.run("previous task")["task_status"] == "completed"
@@ -105,7 +104,7 @@ def test_cli_switch_saves_original_and_resumes_completed_session(tmp_path):
     config.write_text(
         json.dumps(
             {
-                "agent": {"system_template": "system", "instance_template": "{{task}}", "mode": "auto"},
+                "agent": {"system_template": "system", "instance_template": "{{task}}"},
                 "model": {
                     "model_class": "deterministic",
                     "model_name": "offline",
@@ -129,8 +128,6 @@ def test_cli_switch_saves_original_and_resumes_completed_session(tmp_path):
             agent_class=None,
             environment_class=None,
             cost_limit=None,
-            auto_approve=False,
-            yolo=False,
             display=None,
             resume=None,
             key_test=False,
@@ -146,26 +143,6 @@ def test_cli_switch_saves_original_and_resumes_completed_session(tmp_path):
     assert any(m.get("extra", {}).get("resume") for m in restored.messages)
 
 
-def test_auto_changes_mode_without_query_or_history_message(tmp_path):
-    model = DeterministicModel(outputs=[])
-    agent = InteractiveAgent(
-        model,
-        LocalEnvironment(cwd=str(tmp_path)),
-        system_template="system",
-        instance_template="{{task}}",
-        mode="confirm",
-    )
-    agent.messages = [{"role": "user", "content": "existing task"}]
-    inputs = iter(["/auto", "next task"])
-    token = screen_prompt.set(lambda *args, **kwargs: next(inputs))
-    try:
-        assert agent._prompt_and_handle_slash_commands("") == "next task"
-    finally:
-        screen_prompt.reset(token)
-    assert agent.config.mode == "auto" and model.current_index == -1 and agent.n_calls == 0
-    assert agent.messages == [{"role": "user", "content": "existing task"}]
-
-
 def test_llm_session_title_is_saved_once_separately_from_history(tmp_path):
     class NamedModel(DeterministicModel):
         def query_summary(self, messages, **kwargs):
@@ -179,7 +156,6 @@ def test_llm_session_title_is_saved_once_separately_from_history(tmp_path):
         LocalEnvironment(cwd=str(tmp_path)),
         system_template="system",
         instance_template="{{task}}\n<system_information>internal platform</system_information>",
-        mode="auto",
         confirm_exit=False,
         output_path=path,
     )
@@ -206,7 +182,7 @@ def test_clear_then_resume_by_name_replaces_context_and_preserves_files(tmp_path
     config.write_text(
         json.dumps(
             {
-                "agent": {"system_template": "system", "instance_template": "{{task}}", "mode": "auto"},
+                "agent": {"system_template": "system", "instance_template": "{{task}}"},
                 "model": {
                     "model_class": "deterministic",
                     "model_name": "offline",
@@ -222,13 +198,13 @@ from pathlib import Path
 from litecode_agent.run.litecode import main
 from litecode_agent.session import load_session
 from litecode_agent.terminal.screen import screen_prompt
-inputs = iter(['/clear', '/auto', 'fresh task', '/resume', '', '/resume old task', 'return to old', ''])
+inputs = iter(['/clear', 'fresh task', '/resume', '', '/resume old task', 'return to old', ''])
 token = screen_prompt.set(lambda *args, **kwargs: next(inputs))
 try:
     agent = main(config_spec=[sys.argv[1]], output=Path(sys.argv[2]), task='old task',
                  no_tui=True, unsafe_local=True, model_name=None, model_class=None,
                  agent_class=None, environment_class=None, cost_limit=None,
-                 auto_approve=False, yolo=False, display=None, resume=None,
+                 display=None, resume=None,
                  key_test=False, exit_immediately=False)
 finally:
     screen_prompt.reset(token)

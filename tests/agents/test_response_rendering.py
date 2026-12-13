@@ -22,7 +22,6 @@ def test_response_answer_is_rendered_once_live_and_after_resume(tmp_path):
         system_template="system",
         instance_template="{{task}}",
         confirm_exit=False,
-        mode="auto",
         output_path=tmp_path / "run.json",
     )
     live = StringIO()

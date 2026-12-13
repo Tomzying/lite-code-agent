@@ -52,13 +52,14 @@ def test_task_prompts_share_style_and_explain_exit() -> None:
     assert "empty Enter exit" in rendered
 
 
-def test_help_describes_current_input_mode() -> None:
+def test_help_describes_bang_shell_input() -> None:
     output = StringIO()
     ui = TerminalUI("plain", Console(file=output, no_color=True))
-    ui.command_help("auto", multiline=True)
+    ui.command_help(multiline=True)
     assert "Ctrl+J or Esc+Enter" in output.getvalue()
     assert "/resume" in output.getvalue() and "/model" in output.getvalue()
     output.seek(0)
     output.truncate()
-    ui.command_help("confirm")
-    assert "/confirm" in output.getvalue() and "/shell" in output.getvalue()
+    ui.command_help()
+    assert "!command run shell directly" in output.getvalue()
+    assert "/confirm" not in output.getvalue() and "/shell" not in output.getvalue()

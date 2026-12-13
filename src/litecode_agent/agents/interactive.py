@@ -1,10 +1,4 @@
-"""A small generalization of the default agent that puts the user in the loop.
-
-There are three modes:
-- human: commands issued by the user are executed immediately
-- confirm: commands issued by the LM but not whitelisted are confirmed by the user
-- auto: commands issued by the LM are executed immediately without confirmation
-"""
+"""Interactive session, model switching, direct shell input, and terminal rendering."""
 
 import re
 import sys
@@ -13,9 +7,7 @@ from contextlib import nullcontext
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, NoReturn
-
-from pydantic import field_validator
+from typing import NoReturn
 
 from litecode_agent import global_config_dir
 from litecode_agent.agents.default import AgentConfig, DefaultAgent
@@ -47,32 +39,20 @@ class InteractiveAgentConfig(AgentConfig):
     """Named model configurations offered by /model."""
     model_catalogs: dict[str, dict] | None = None
     """Model discovery services; None uses bundled catalogs, {} disables discovery."""
-    mode: Literal["human", "confirm", "auto"] = "confirm"
-    """Whether to confirm actions."""
     render_markdown: bool = True
     """Whether to render conversation messages as Markdown in the terminal."""
     render_tool_output: bool = True
     """Whether to show tool results without their model-facing wrapper."""
-    whitelist_actions: list[str] = []
-    """Never confirm actions that match these regular expressions."""
     confirm_exit: bool = True
-    """If the agent wants to finish, do we ask for confirmation from user?"""
+    """Prompt for another task after the agent finishes."""
     display_mode: DisplayMode = "default"
     """How much terminal output to render."""
 
-    @field_validator("mode", mode="before")
-    @classmethod
-    def migrate_yolo(cls, mode: str) -> str:
-        return "auto" if mode == "yolo" else mode
-
 
 class InteractiveAgent(DefaultAgent):
-    _MODE_COMMANDS_MAPPING = {"/shell": "human", "/confirm": "confirm", "/auto": "auto"}
-
     def __init__(self, *args, config_class=InteractiveAgentConfig, **kwargs):
         super().__init__(*args, config_class=config_class, **kwargs)
         self.ui = TerminalUI(self.config.display_mode, markdown=self.config.render_markdown)
-        self.cost_last_confirmed = 0.0
         self._submission_previewed = False
         self.stop_requested = None
         self.pause_requested = None
@@ -110,7 +90,9 @@ class InteractiveAgent(DefaultAgent):
         if self.session_info.get("title") or not task.strip():
             return
         self.session_info = {"title": " ".join(task.split())[:60], "title_source": "task"}
-        if not getattr(self.model, "supports_session_titles", True) or not callable(getattr(type(self.model), "query_summary", None)):
+        if not getattr(self.model, "supports_session_titles", True) or not callable(
+            getattr(type(self.model), "query_summary", None)
+        ):
             return
         self.check_limits()
         options = (
@@ -148,11 +130,7 @@ class InteractiveAgent(DefaultAgent):
     @staticmethod
     def visible_user_content(message: dict) -> str:
         extra = message.get("extra", {})
-        if (
-            extra.get("memory_context")
-            or "runtime_budget" in extra
-            or extra.get("interrupt_type") in {"ModeChanged", "UserPause"}
-        ):
+        if extra.get("memory_context") or "runtime_budget" in extra or extra.get("interrupt_type") == "UserPause":
             return ""
         content = get_content_string(message, include_tool_calls=False)
         if extra.get("initial_task"):
@@ -197,7 +175,6 @@ class InteractiveAgent(DefaultAgent):
         self.session_info = deepcopy(trajectory.get("session", {}))
         self.model_changes = deepcopy(trajectory.get("model_changes", []))
         self._submission_previewed = False
-        self.cost_last_confirmed = self.cost
 
     def resume(self, trajectory: dict, task: str = "", *, show_task: bool = True) -> dict:
         self._show_resume_task = show_task
@@ -223,7 +200,7 @@ class InteractiveAgent(DefaultAgent):
                     if self._show_resume_task:
                         self.ui.task(content)
                     continue
-            if extra.get("interrupt_type") in {"ModeChanged", "UserPause"}:
+            if extra.get("interrupt_type") == "UserPause":
                 continue
             if "raw_output" in extra:
                 if self.config.render_tool_output:
@@ -254,7 +231,11 @@ class InteractiveAgent(DefaultAgent):
                 if not (self._submission_previewed and extra.get("exit_status") in ("Submitted", "Answered")):
                     self.ui.final(extra, content, elapsed=self.task_elapsed, cost=self.display_cost)
                 self._submission_previewed = False
-            elif role == "user" and self.n_calls > 0 and (extra.get("interrupt_type") != "UserNewTask" or self.ui.verbose):
+            elif (
+                role == "user"
+                and self.n_calls > 0
+                and (extra.get("interrupt_type") != "UserNewTask" or self.ui.verbose)
+            ):
                 self.ui.feedback(content)
         return super().add_messages(*messages)
 
@@ -263,33 +244,13 @@ class InteractiveAgent(DefaultAgent):
         TerminalUI(output=console).tool_result(extra)
 
     def query(self) -> dict:
-        while self.config.mode == "human":
-            command = self._prompt_and_handle_slash_commands("").strip()
-            if self.config.mode != "human":
-                if command:
-                    self.add_messages(self.model.format_message(role="user", content=command))
-                break
-            if command == "/model":
-                continue
-            if command in self._MODE_COMMANDS_MAPPING:
-                break
-            if command:
-                msg = {
-                    "role": "user",
-                    "content": f"User command: \n```bash\n{command}\n```",
-                    "extra": {"actions": [{"command": command}]},
-                }
-                self.add_messages(msg)
-                return msg
         if isinstance(self.model, ModelRuntimeControl):
             self.model.set_interrupt_check(self._check_request_interruption)
         compactions = self.memory.compactions
         try:
             try:
                 status = (
-                    self.ui.console.status("Thinking…")
-                    if self.ui.mode in {"default", "verbose"}
-                    else nullcontext()
+                    self.ui.console.status("Thinking…") if self.ui.mode in {"default", "verbose"} else nullcontext()
                 )
                 with status:
                     return super().query()
@@ -303,8 +264,7 @@ class InteractiveAgent(DefaultAgent):
             raise
         except LimitsExceeded:
             if not self._stdin_is_interactive():
-                # No terminal to prompt for new limits -- e.g. an unattended
-                # `--auto-approve` run, or any run with stdin redirected from /dev/null
+                # No terminal to prompt for new limits, e.g. stdin redirected from /dev/null.
                 # (CI, a sandbox). Stop cleanly so the trajectory is saved with a
                 # LimitsExceeded exit status, instead of crashing on EOFError when
                 # reading input.
@@ -331,8 +291,8 @@ class InteractiveAgent(DefaultAgent):
     def _stdin_is_interactive() -> bool:
         """Whether an interactive terminal is available to prompt the user.
 
-        Returns False for unattended runs (e.g. `--auto-approve` in CI, or inside a
-        sandbox with stdin redirected from /dev/null), where calling ``input()``
+        Returns False for unattended runs, e.g. CI or a sandbox with stdin
+        redirected from /dev/null, where calling ``input()``
         would raise ``EOFError`` and crash the run.
         """
         try:
@@ -361,7 +321,7 @@ class InteractiveAgent(DefaultAgent):
                 "[green]Type a comment/command[/green] (/help for available commands)"
                 "\n[bold yellow]>[/bold yellow] "
             ).strip()
-            if not interruption_message or interruption_message in self._MODE_COMMANDS_MAPPING:
+            if not interruption_message:
                 interruption_message = "Temporary interruption caught."
             self._interrupt(f"Interrupted by user: {interruption_message}")
 
@@ -393,10 +353,7 @@ class InteractiveAgent(DefaultAgent):
             )
         self.save(self.config.output_path)
         self.ui.notice("Paused", "Enter a new instruction. Empty Enter continues.")
-        while True:
-            instruction = self._prompt_and_handle_slash_commands("", input_kind="pause").strip()
-            if instruction not in self._MODE_COMMANDS_MAPPING and instruction != "/model":
-                break
+        instruction = self._prompt_and_handle_slash_commands("", input_kind="pause").strip()
         if instruction:
             self.extra_template_vars["task"] = instruction
             self.memory.update({"goal": instruction})
@@ -407,7 +364,7 @@ class InteractiveAgent(DefaultAgent):
         )
 
     def execute_actions(self, message: dict) -> list[dict]:
-        # Override to handle user confirmation and confirm_exit, with try/finally to preserve partial outputs
+        # Preserve partial outputs when a tool raises the legacy submission signal.
         try:
             self.raise_for_direct_answer(message)
         except Submitted as e:
@@ -416,7 +373,6 @@ class InteractiveAgent(DefaultAgent):
         results: list[ToolResult] = []
         submission = None
         try:
-            self._ask_confirmation_or_interrupt([call.text for call in calls])
             for call in calls:
                 if self.pause_requested and self.pause_requested.is_set():
                     self._interrupt("The user requested a pause.", itype="UserPause")
@@ -461,10 +417,7 @@ class InteractiveAgent(DefaultAgent):
                     submission=completion.get("submission", ""),
                 )
                 raise
-            if user_input == "/shell":  # directly continue
-                self._submission_previewed = False
-                self._interrupt("Switched to Shell mode.", itype="ModeChanged")
-            elif user_input in self._MODE_COMMANDS_MAPPING or user_input == "/model":  # ask again
+            if user_input == "/model":
                 return self._check_for_new_task(e)
             elif user_input:
                 self.start_task()
@@ -478,44 +431,14 @@ class InteractiveAgent(DefaultAgent):
                 self._interrupt(f"The user added a new task: {user_input}", itype="UserNewTask")
         raise e
 
-    def _should_ask_confirmation(self, action: str) -> bool:
-        return self.config.mode == "confirm" and not any(re.match(r, action) for r in self.config.whitelist_actions)
-
-    def _ask_confirmation_or_interrupt(self, commands: list[str]) -> None:
-        if not any(self._should_ask_confirmation(c) for c in commands):
-            return
-        self.ui.notice(
-            f"Approve {len(commands)} tool call{'s' if len(commands) != 1 else ''}",
-            "Enter confirm   Type feedback to cancel",
-        )
-        match user_input := self._prompt_and_handle_slash_commands("", input_kind="confirmation").strip():
-            case "" | "/auto":
-                pass  # confirmed, do nothing
-            case "/shell":  # Skip execution action and get back to query
-                self._interrupt("Commands not executed. Switching to Shell mode", itype="UserRejection")
-            case _:
-                self._interrupt(
-                    f"Commands not executed. The user rejected your commands with the following message: {user_input}",
-                    itype="UserRejection",
-                )
-
     def serialize(self, *extra_dicts) -> dict:
         return super().serialize({"model_changes": self.model_changes, "session": self.session_info}, *extra_dicts)
 
     def handle_command(self, text: str) -> str | None:
         command, _, argument = text.strip().partition(" ")
         argument = argument.strip()
-        if command in self._MODE_COMMANDS_MAPPING:
-            if argument:
-                self.ui.notice("Command", "Mode commands do not take arguments.")
-                return ""
-            if self.config.mode == self._MODE_COMMANDS_MAPPING[command]:
-                return ""
-            self.config.mode = self._MODE_COMMANDS_MAPPING[command]
-            self.ui.switched_mode(self.config.mode)
-            return "" if command == "/auto" else command
         if command in {"/", "/help"}:
-            self.ui.command_help(self.config.mode, multiline=True)
+            self.ui.command_help(multiline=True)
             return ""
         if command in {"/login", "/logout", "/account"}:
             if self.auth_handler is None:
@@ -558,9 +481,6 @@ class InteractiveAgent(DefaultAgent):
                 }
             )
         if command.startswith("/"):
-            # Absolute executable paths remain usable in Shell mode.
-            if self.config.mode == "human" and "/" in command[1:]:
-                return None
             self.ui.notice("Unknown command", "Type / to see available commands.")
             return ""
         return None
@@ -569,17 +489,29 @@ class InteractiveAgent(DefaultAgent):
         current = getattr(self.model.config, "model_name", type(self.model).__name__)
         options = self.config.model_options
         if not argument:
-            limits = self.model.model_capabilities() if callable(getattr(type(self.model), "model_capabilities", None)) else None
-            self.ui.notice("Model", current + (f"\nContext {limits.context_window:,} · max input {limits.max_input_tokens:,} · "
-                                              f"max output {limits.max_output_tokens:,} · source {limits.source}" if limits else "")
-                           + f"\nContext {self.budget_config().max_tokens:,} · input budget {self.input_budget():,} · "
-                           f"generation ≤ {self.generation_limit():,} · compact at {self.compaction_threshold():,}")
+            limits = (
+                self.model.model_capabilities()
+                if callable(getattr(type(self.model), "model_capabilities", None))
+                else None
+            )
+            self.ui.notice(
+                "Model",
+                current
+                + (
+                    f"\nContext {limits.context_window:,} · max input {limits.max_input_tokens:,} · "
+                    f"max output {limits.max_output_tokens:,} · source {limits.source}"
+                    if limits
+                    else ""
+                )
+                + f"\nContext {self.budget_config().max_tokens:,} · input budget {self.input_budget():,} · "
+                f"generation ≤ {self.generation_limit():,} · compact at {self.compaction_threshold():,}",
+            )
             config = self.model.config.model_dump()
             config["model_class"] = f"{type(self.model).__module__}.{type(self.model).__name__}"
             options, warnings = available_models(config, options, self.config.model_catalogs)
             for warning in warnings:
                 self.ui.notice("Model catalog", warning)
-            argument = select_option(list(options), current, mode=self.config.mode)
+            argument = select_option(list(options), current)
             if not argument:
                 self.ui.notice("Model selection cancelled", "Current model unchanged. Enter your next task.")
         if not argument or argument == "/quit":
@@ -610,7 +542,8 @@ class InteractiveAgent(DefaultAgent):
             old_style = getattr(self.model, "budget_style", "chat")
             new_style = getattr(candidate, "budget_style", "chat")
             if old_style != new_style and not (
-                old_style in {"chat", "responses"} and new_style in {"chat", "responses"}
+                old_style in {"chat", "responses"}
+                and new_style in {"chat", "responses"}
                 and getattr(self.model, "portable_history", False)
                 and getattr(candidate, "portable_history", False)
             ):
@@ -646,7 +579,7 @@ class InteractiveAgent(DefaultAgent):
                     f"{'completed' if session.is_completed else 'interrupted'} · "
                     f"{session.data.get('info', {}).get('config', {}).get('model', {}).get('model_name', 'unknown')}"
                 )
-            selection = select_option(options, mode=self.config.mode, kind="session")
+            selection = select_option(options, kind="session")
             if not selection or selection == "/quit":
                 self.ui.notice(
                     "Session selection cancelled",
@@ -660,7 +593,9 @@ class InteractiveAgent(DefaultAgent):
         if not path.expanduser().is_file():
             matches = [s for s in list_sessions(global_config_dir, self.config.output_path) if s.title == argument]
             if len(matches) > 1:
-                self.ui.notice("Session", "Several sessions have this name. Use /resume to select one, or provide its path.")
+                self.ui.notice(
+                    "Session", "Several sessions have this name. Use /resume to select one, or provide its path."
+                )
                 return
             if matches:
                 path = matches[0].path
@@ -688,13 +623,35 @@ class InteractiveAgent(DefaultAgent):
             self.ui.console.print(prompt, end="")
         while True:
             try:
-                user_input = _multiline_prompt(mode=self.config.mode, input_kind=input_kind)
+                user_input = _multiline_prompt(input_kind=input_kind)
             except EOFError:
                 user_input = "/quit"
             if user_input == PAUSE_INPUT:
                 self._interrupt("The user requested a pause.", itype="UserPause")
             handled = self.handle_command(user_input)
             if handled is None:
+                if user_input.startswith("!"):
+                    self._run_shell_command(user_input[1:].lstrip())
+                    continue
                 return user_input
             if handled:
                 return handled
+
+    def _run_shell_command(self, command: str) -> None:
+        if not command:
+            return
+        if "bash" not in self.tools:
+            self.ui.notice("Shell unavailable", "Enable the bash tool to run ! commands.")
+            return
+        call = ToolCall("", "bash", {"command": command})
+        self.ui.tool_call(call.name, command)
+        result = self.call_tool(call)
+        self.ui.tool_result(
+            result.metadata
+            | {
+                "tool_name": call.name,
+                "tool_summary": command,
+                "returncode": result.returncode,
+                "raw_output": result.output,
+            }
+        )

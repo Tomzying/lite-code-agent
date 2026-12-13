@@ -39,13 +39,13 @@ def test_local_end_to_end(local_test_data, tmp_path):
         agent = main(
             model_name="tardis",
             config_spec=[str(DEFAULT_CONFIG_FILE)],
-            yolo=True,
             task="Blah blah blah",
             output=tmp_path / "local_end_to_end.traj.json",
             cost_limit=10,
             model_class=None,
             agent_class=None,
             environment_class=None,
+            unsafe_local=True,
         )  # type: ignore
 
     assert agent is not None

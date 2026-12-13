@@ -21,7 +21,7 @@ def response(name: str, arguments: dict, call_id: str) -> dict:
 
 def agent_config() -> dict:
     config = yaml.safe_load(Path("src/litecode_agent/config/litecode.yaml").read_text())["agent"]
-    return config | {"mode": "auto", "display_mode": "quiet", "confirm_exit": False, "output_path": None}
+    return config | {"display_mode": "quiet", "confirm_exit": False, "output_path": None}
 
 
 @pytest.mark.parametrize(("tool_configs",), [(None,), ([{"type": "bash"}, {"type": "litecode_agent.tools.submit.SubmitTool"}],)])  # noqa: PT006

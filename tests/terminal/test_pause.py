@@ -34,13 +34,12 @@ def outputs(marker):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["auto", "confirm"])
-async def test_double_escape_pauses_and_cancels_pending_tools(tmp_path, mode):
+async def test_double_escape_pauses_and_cancels_pending_tools(tmp_path):
     started, release = Event(), Event()
 
     class WaitingModel(DeterministicToolcallModel):
         def query(self, messages, **kwargs):
-            if mode == "auto" and self.current_index == -1:
+            if self.current_index == -1:
                 started.set()
                 assert release.wait(5)
             return super().query(messages, **kwargs)
@@ -50,29 +49,23 @@ async def test_double_escape_pauses_and_cancels_pending_tools(tmp_path, mode):
     agent = InteractiveAgent(
         WaitingModel(outputs=outputs(marker)),
         LocalEnvironment(),
-        mode=mode,
         system_template="system",
         instance_template="{{task}}",
         output_path=path,
     )
-    screen = ConversationScreen(lambda: agent.run("original task"), lambda: f"$0 · {mode} | offline")
+    screen = ConversationScreen(lambda: agent.run("original task"), lambda: "$0 | offline")
     agent.ui.console = screen.output
     agent.ui.fullscreen = True
     agent.pause_requested = screen.pause_requested
     async with screen.run_test(size=(90, 30)) as pilot:
-        if mode == "auto":
-            for _ in range(200):
-                if started.is_set():
-                    break
-                await asyncio.sleep(0.01)
-            assert started.is_set() and not screen.waiting
-        else:
-            await wait_kind(screen, "confirmation")
-            screen.query_one(TaskInput).load_text("discard draft")
+        for _ in range(200):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert started.is_set() and not screen.waiting
         await pilot.press("escape", "escape")
-        if mode == "auto":
-            assert screen.pause_requested.is_set()
-            release.set()
+        assert screen.pause_requested.is_set()
+        release.set()
         await wait_kind(screen, "pause")
         assert agent.n_calls == 1 and not marker.exists()
         assert screen.query_one(TaskInput).text == ""
@@ -143,7 +136,6 @@ def test_pause_between_tools_records_completed_and_cancelled_results(tmp_path):
         DeterministicToolcallModel(outputs=[output, make_output("done", [])]),
         LocalEnvironment(),
         tools=ToolRegistry([PausingBash()]),
-        mode="auto",
         system_template="system",
         instance_template="{{task}}",
         output_path=path,

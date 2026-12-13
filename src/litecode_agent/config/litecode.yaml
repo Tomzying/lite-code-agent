@@ -106,7 +106,6 @@ agent:
     </system_information>
   step_limit: 0
   cost_limit: 3.
-  mode: auto
   display_mode: default
   render_markdown: true
   render_tool_output: true
@@ -124,7 +123,13 @@ environment:
     TQDM_DISABLE: '1'
 model:
   observation_template: |
-    {"returncode": {{ output.returncode }}, "output": {{ output.output | tojson }}{% if output.exception_info %}, "exception_info": {{ output.exception_info | tojson }}{% endif %}}
+    {% if output.exception_info -%}
+    <exception>{{ output.exception_info }}</exception>
+    {% endif -%}
+    <returncode>{{ output.returncode }}</returncode>
+    <output>
+    {{ output.output -}}
+    </output>
   format_error_template: |
     {% if finish_reason is defined and (finish_reason == "length" or (finish_reason == "tool_calls" and not has_tool_calls)) -%}
     Your previous response reached the output token limit (finish_reason={{ finish_reason }}) before you produced a tool call, so it was cut off. Respond more concisely and finish with exactly one tool call. If you need to think more, do so briefly.

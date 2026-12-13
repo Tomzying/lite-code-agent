@@ -285,7 +285,7 @@ def test_failed_session_naming_preserves_usage_and_continues_task(sdk_server, tm
     base, calls = sdk_server
     agent = InteractiveAgent(sdk_model(base, model_name, model_kwargs={"stream": True}), LocalEnvironment(cwd=str(tmp_path)),
                              tools=ToolRegistry([]), system_template="system", instance_template="{{task}}",
-                             cost_limit=0, mode="auto", confirm_exit=False, output_path=tmp_path / "session.json")
+                             cost_limit=0, confirm_exit=False, output_path=tmp_path / "session.json")
     assert agent.run("hello")["exit_status"] == "Answered"
     assert agent.session_info["title"] == "hello" and agent.session_info["title_source"] == "task"
     assert agent.session_info["title_error"] == failure

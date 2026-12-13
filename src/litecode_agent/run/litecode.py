@@ -24,7 +24,6 @@ from litecode_agent.run.utilities.auth import account_action
 from litecode_agent.run.utilities.config import configure_if_first_time
 from litecode_agent.session import SessionError, load_session, new_session_path
 from litecode_agent.terminal import TerminalUI
-from litecode_agent.terminal.commands import MODES
 from litecode_agent.terminal.screen import ConversationScreen
 from litecode_agent.terminal.ui import model_label
 from litecode_agent.tools import get_tools
@@ -53,7 +52,7 @@ Examples:
 
 [bold green]-c litecode.yaml -c model.model_kwargs.temperature=0.5[/bold green]
 
-[bold green]-c swebench.yaml agent.mode=auto[/bold green]
+[bold green]-c litecode.yaml -c agent.cost_limit=5[/bold green]
 """
 
 app = typer.Typer(rich_markup_mode="rich", add_completion=False)
@@ -68,8 +67,6 @@ def main(
     environment_class: str | None = typer.Option(None, "--environment-class", help="Environment class to use (e.g., 'local' or 'litecode_agent.environments.local.LocalEnvironment')", rich_help_panel="Advanced"),
     unsafe_local: bool = typer.Option(False, "--unsafe-local", help="Explicitly run unrestricted local commands (no sandbox)"),
     task: str | None = typer.Option(None, "-t", "--task", help="Task/problem statement", show_default=False),
-    auto_approve: bool = typer.Option(False, "-a", "--auto-approve", help="Run tools without confirmation"),
-    yolo: bool = typer.Option(False, "--yolo", help="Legacy alias for --auto-approve", hidden=True),
     cost_limit: float | None = typer.Option(None, "-l", "--cost-limit", help="Cost limit. Set to 0 to disable."),
     config_spec: list[str] = typer.Option([str(DEFAULT_CONFIG_FILE)], "-c", "--config", help=_CONFIG_SPEC_HELP_TEXT),
     output: Path | None = typer.Option(None, "-o", "--output", help="Output trajectory file"),
@@ -100,7 +97,6 @@ def main(
         },
         "agent": {
             "agent_class": agent_class or UNSET,
-            "mode": "auto" if auto_approve is True or yolo is True else UNSET,
             "cost_limit": cost_limit if cost_limit is not None else UNSET,
             "confirm_exit": False if exit_immediately is True else UNSET,
             "output_path": output if isinstance(output, Path) else UNSET,
@@ -171,7 +167,6 @@ def main(
         nonlocal pending_runtime
         settings = deepcopy(config)
         settings.setdefault("agent", {})["output_path"] = new_session_path(global_config_dir)
-        settings["agent"]["mode"] = agent.config.mode
         model_settings = agent.model.serialize()["info"]["config"]
         settings["model"] = model_settings["model"] | {"model_class": model_settings["model_type"]}
         settings["run"] = {}
@@ -191,10 +186,12 @@ def main(
         while True:
             if replace_display:
                 ui.console.clear()
-            ui.session(version=__version__,
-                       model=getattr(getattr(agent.model, "config", None), "model_name", None) or type(agent.model).__name__,
-                       environment=env_config.get("environment_class") or type(env).__name__,
-                       agent_mode=getattr(agent.config, "mode", "auto"))
+            ui.session(
+                version=__version__,
+                model=getattr(getattr(agent.model, "config", None), "model_name", None)
+                or type(agent.model).__name__,
+                environment=env_config.get("environment_class") or type(env).__name__,
+            )
             workspace = env.workspace if isinstance(env, SandboxEnvironment) else Path(env_config.get("cwd") or Path.cwd())
             sandbox = "Seatbelt · project writable" if isinstance(env, SandboxEnvironment) else type(env).__name__
             network = "enabled" if isinstance(env, SandboxEnvironment) and env.config.network_access else "blocked"
@@ -215,7 +212,7 @@ def main(
                     if session.is_completed and not next_task:
                         next_task = agent._prompt_and_handle_slash_commands("", _multiline=True).strip()
                         show_task = screen is None
-                        while next_task in agent._MODE_COMMANDS_MAPPING or next_task == "/model":
+                        while next_task == "/model":
                             next_task = agent._prompt_and_handle_slash_commands("", _multiline=True).strip()
                         if not next_task:
                             return agent
@@ -231,7 +228,7 @@ def main(
                                         if isinstance(agent, InteractiveAgent) else _multiline_prompt().strip())
                             if not run_task:
                                 return agent
-                            if isinstance(agent, InteractiveAgent) and (run_task in agent._MODE_COMMANDS_MAPPING or run_task == "/model"):
+                            if isinstance(agent, InteractiveAgent) and run_task == "/model":
                                 continue
                             break
                     result = (agent.run(run_task, show_task=show_task)
@@ -261,7 +258,7 @@ def main(
             context = f"context ≈ {used / budget:.0%}/{budget / 1000:.0f}k" if used is not None else f"context —/{budget / 1000:.0f}k"
             if callable(getattr(type(agent.model), "model_capabilities", None)) and "fallback" in agent.model.model_capabilities().source:
                 context += " · limits fallback"
-            return f"{agent.display_cost if isinstance(agent.display_cost, str) else f'${agent.cost:.4f}'} · {context.replace('context ', '')} · {MODES[agent.config.mode][1]}" + (f" · requested {requested}" if requested != name else "") + (f" · reasoning {reasoning}" if reasoning else "") + f" | {name}"
+            return f"{agent.display_cost if isinstance(agent.display_cost, str) else f'${agent.cost:.4f}'} · {context.replace('context ', '')}" + (f" · requested {requested}" if requested != name else "") + (f" · reasoning {reasoning}" if reasoning else "") + f" | {name}"
 
         workspace = env.workspace if isinstance(env, SandboxEnvironment) else Path(env_config.get("cwd") or Path.cwd())
         sandbox = (f"Seatbelt · network {'enabled' if env.config.network_access else 'blocked'}"

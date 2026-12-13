@@ -133,15 +133,14 @@ def model_factory(request, default_config, toolcall_config):
     if request.param == "text":
         return make_text_model, default_config
     elif request.param == "toolcall":
-        return make_tc_model, toolcall_config | {"mode": "confirm"}
+        return make_tc_model, toolcall_config
     else:  # response_api
-        return make_response_api_model, toolcall_config | {"mode": "confirm"}
+        return make_response_api_model, toolcall_config
 
 
-def test_successful_completion_with_confirmation(model_factory):
-    """Test agent completes successfully when user confirms all actions."""
+def test_successful_completion_executes_tools_without_confirmation(model_factory):
     factory, config = model_factory
-    with mock_prompts(["", ""]):  # Confirm action with Enter, then no new task
+    with mock_prompts([""]):
         agent = InteractiveAgent(
             model=factory(
                 [
@@ -152,120 +151,36 @@ def test_successful_completion_with_confirmation(model_factory):
             **config,
         )
 
-        info = agent.run("Test completion with confirmation")
+        info = agent.run("Test completion")
         assert info["exit_status"] == "Submitted"
         assert info["submission"] == "completed\n"
         assert agent.n_calls == 1
 
 
-def test_action_rejection_and_recovery(model_factory):
-    """Test agent handles action rejection and can recover."""
+def test_bang_command_runs_shell_without_entering_model_context(tmp_path):
+    agent = InteractiveAgent(
+        model=DeterministicModel(outputs=[]),
+        env=LocalEnvironment(cwd=str(tmp_path)),
+        system_template="system",
+        instance_template="{{task}}",
+        confirm_exit=False,
+    )
+    output = StringIO()
+    agent.ui = TerminalUI("default", Console(file=output, color_system=None, width=100))
+    with mock_prompts(["!printf shell-output", "next task"]):
+        assert agent._prompt_and_handle_slash_commands("") == "next task"
+    assert "shell-output" in output.getvalue()
+    assert agent.model.current_index == -1 and agent.n_calls == 0
+    assert agent.messages == []
+
+
+def test_removed_mode_commands_are_unknown(model_factory):
     factory, config = model_factory
-    with mock_prompts(
-        [
-            "User rejected this action",  # Reject first action
-            "",  # Confirm second action
-            "",  # No new task when agent wants to finish
-        ]
-    ):
-        agent = InteractiveAgent(
-            model=factory(
-                [
-                    ("First try", [{"command": "echo 'first attempt'"}]),
-                    ("Second try", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'recovered'"}]),
-                ]
-            ),
-            env=LocalEnvironment(),
-            **config,
-        )
-
-        info = agent.run("Test action rejection")
-        assert info["exit_status"] == "Submitted"
-        assert info["submission"] == "recovered\n"
-        assert agent.n_calls == 2
-        # Should have rejection message in conversation
-        rejection_messages = [msg for msg in agent.messages if "User rejected this action" in get_text(msg)]
-        assert len(rejection_messages) == 1
-
-
-def test_yolo_mode_activation(model_factory):
-    """Test entering yolo mode disables confirmations."""
-    factory, config = model_factory
-    with mock_prompts(
-        [
-            "/auto",  # Enter yolo mode
-            "",  # This should be ignored since yolo mode is on
-            "",  # No new task when agent wants to finish
-        ]
-    ):
-        agent = InteractiveAgent(
-            model=factory(
-                [
-                    ("Test command", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'yolo works'"}]),
-                ]
-            ),
-            env=LocalEnvironment(),
-            **config,
-        )
-
-        info = agent.run("Test yolo mode")
-        assert info["exit_status"] == "Submitted"
-        assert info["submission"] == "yolo works\n"
-        assert agent.config.mode == "auto"
-
-
-def test_help_command(model_factory):
-    """Test help command shows help and continues normally."""
-    factory, config = model_factory
-    with mock_prompts(
-        [
-            "/help",  # Show help
-            "",  # Confirm action after help
-            "",  # No new task when agent wants to finish
-        ]
-    ):
-        with patch("litecode_agent.agents.interactive.console.print") as mock_print:
-            agent = InteractiveAgent(
-                model=factory(
-                    [
-                        ("Test help", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'help shown'"}]),
-                    ]
-                ),
-                env=LocalEnvironment(),
-                **config,
-            )
-
-            info = agent.run("Test help command")
-            assert info["exit_status"] == "Submitted"
-            assert info["submission"] == "help shown\n"
-            # Check that help was printed
-            help_calls = [call for call in mock_print.call_args_list if "/auto" in str(call)]
-            assert len(help_calls) > 0
-
-
-def test_whitelisted_actions_skip_confirmation(model_factory):
-    """Test that whitelisted actions don't require confirmation."""
-    factory, config = model_factory
-    with mock_prompts([""]):  # No new task when agent wants to finish
-        agent = InteractiveAgent(
-            model=factory(
-                [
-                    (
-                        "Whitelisted",
-                        [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'no confirmation needed'"}],
-                    ),
-                ]
-            ),
-            env=LocalEnvironment(),
-            **{
-                **config,
-                "whitelist_actions": [r"echo.*"],
-            },
-        )
-
-        info = agent.run("Test whitelisted actions")
-        assert info["exit_status"] == "Submitted"
-        assert info["submission"] == "no confirmation needed\n"
+    agent = InteractiveAgent(model=factory([]), env=LocalEnvironment(), **config)
+    output = StringIO()
+    agent.ui = TerminalUI("default", Console(file=output, color_system=None, width=100))
+    assert [agent.handle_command(command) for command in ("/auto", "/confirm", "/shell")] == ["", "", ""]
+    assert output.getvalue().count("Unknown command") == 3
 
 
 def _test_interruption_helper(
@@ -335,487 +250,7 @@ def test_interruption_handling_empty_message(model_factory):
     _test_interruption_helper(factory, config, "", "Temporary interruption caught")
 
 
-def test_multiple_confirmations_and_commands(model_factory):
-    """Test complex interaction with multiple confirmations and commands."""
-    factory, config = model_factory
-    with mock_prompts(
-        [
-            "reject first",  # Reject first action
-            "/help",  # Show help for second action
-            "/auto",  # After help, enter yolo mode
-            "",  # After yolo mode enabled, confirm (but yolo mode will skip future confirmations)
-            "",  # No new task when agent wants to finish
-        ]
-    ):
-        agent = InteractiveAgent(
-            model=factory(
-                [
-                    ("First action", [{"command": "echo 'first'"}]),
-                    (
-                        "Second action",
-                        [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'complex flow completed'"}],
-                    ),
-                ]
-            ),
-            env=LocalEnvironment(),
-            **config,
-        )
-
-        info = agent.run("Test complex interaction flow")
-        assert info["exit_status"] == "Submitted"
-        assert info["submission"] == "complex flow completed\n"
-        assert agent.config.mode == "auto"
-        assert agent.n_calls == 2
-
-
-def test_non_whitelisted_action_requires_confirmation(model_factory):
-    """Test that non-whitelisted actions still require confirmation."""
-    factory, config = model_factory
-    with mock_prompts(["", ""]):  # Confirm action, then no new task
-        agent = InteractiveAgent(
-            model=factory(
-                [
-                    (
-                        "Non-whitelisted",
-                        [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'confirmed'"}],
-                    ),
-                ]
-            ),
-            env=LocalEnvironment(),
-            **{
-                **config,
-                "whitelist_actions": [r"ls.*"],  # Only ls commands whitelisted
-            },
-        )
-
-        info = agent.run("Test non-whitelisted action")
-        assert info["exit_status"] == "Submitted"
-        assert info["submission"] == "confirmed\n"
-
-
 # New comprehensive mode switching tests
-
-
-def test_human_mode_basic_functionality(model_factory):
-    """Test human mode where user enters shell commands directly."""
-    factory, config = model_factory
-    with mock_prompts(
-        [
-            "echo 'user command'",  # User enters shell command
-            "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'human mode works'",  # User enters final command
-            "",  # No new task when agent wants to finish
-        ]
-    ):
-        agent = InteractiveAgent(
-            model=factory([]),  # LM shouldn't be called in human mode
-            env=LocalEnvironment(),
-            **{
-                **config,
-                "mode": "human",
-            },
-        )
-
-        info = agent.run("Test human mode")
-        assert info["exit_status"] == "Submitted"
-        assert info["submission"] == "human mode works\n"
-        assert agent.config.mode == "human"
-        assert agent.n_calls == 0  # LM should not be called
-
-
-def test_human_mode_switch_to_yolo(model_factory):
-    """Test switching from human mode to yolo mode."""
-    factory, config = model_factory
-    with mock_prompts(
-        [
-            "/auto",  # Switch to yolo mode from human mode
-            "",  # Confirm action in yolo mode (though no confirmation needed)
-            "",  # No new task when agent wants to finish
-        ]
-    ):
-        agent = InteractiveAgent(
-            model=factory(
-                [
-                    (
-                        "LM action",
-                        [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'switched to yolo'"}],
-                    ),
-                ]
-            ),
-            env=LocalEnvironment(),
-            **{
-                **config,
-                "mode": "human",
-            },
-        )
-
-        info = agent.run("Test human to yolo switch")
-        assert info["exit_status"] == "Submitted"
-        assert info["submission"] == "switched to yolo\n"
-        assert agent.config.mode == "auto"
-        assert agent.n_calls == 1
-
-
-def test_human_mode_switch_to_confirm(model_factory):
-    """Test switching from human mode to confirm mode."""
-    factory, config = model_factory
-    with mock_prompts(
-        [
-            "/confirm",  # Switch to confirm mode from human mode
-            "",  # Confirm action in confirm mode
-            "",  # No new task when agent wants to finish
-        ]
-    ):
-        agent = InteractiveAgent(
-            model=factory(
-                [
-                    (
-                        "LM action",
-                        [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'switched to confirm'"}],
-                    ),
-                ]
-            ),
-            env=LocalEnvironment(),
-            **{
-                **config,
-                "mode": "human",
-            },
-        )
-
-        info = agent.run("Test human to confirm switch")
-        assert info["exit_status"] == "Submitted"
-        assert info["submission"] == "switched to confirm\n"
-        assert agent.config.mode == "confirm"
-        assert agent.n_calls == 1
-
-
-def test_confirmation_mode_switch_to_human_with_rejection(model_factory):
-    """Test switching from confirm mode to human mode with /shell command."""
-    factory, config = model_factory
-    with mock_prompts(
-        [
-            "/shell",  # Switch to human mode and reject action
-            "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'human command after rejection'",  # Human command
-            "",  # No new task when agent wants to finish
-        ]
-    ):
-        agent = InteractiveAgent(
-            model=factory(
-                [
-                    ("LM action", [{"command": "echo 'first action'"}]),
-                    ("Recovery action", [{"command": "echo 'recovery'"}]),
-                ]
-            ),
-            env=LocalEnvironment(),
-            **{
-                **config,
-                "mode": "confirm",
-            },
-        )
-
-        info = agent.run("Test confirm to human switch")
-        assert info["exit_status"] == "Submitted"
-        assert info["submission"] == "human command after rejection\n"
-        assert agent.config.mode == "human"
-        # Should have rejection message
-        rejection_messages = [msg for msg in agent.messages if "Switching to Shell mode" in get_text(msg)]
-        assert len(rejection_messages) == 1
-
-
-def test_confirmation_mode_switch_to_yolo_and_continue(model_factory):
-    """Test switching from confirm mode to yolo mode with /auto and continuing with action."""
-    factory, config = model_factory
-    with mock_prompts(
-        [
-            "/auto",  # Switch mode without accepting the pending action
-            "",  # Explicitly confirm the pending action
-            "",  # No new task when agent wants to finish
-        ]
-    ):
-        agent = InteractiveAgent(
-            model=factory(
-                [
-                    (
-                        "LM action",
-                        [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'switched and continued'"}],
-                    ),
-                ]
-            ),
-            env=LocalEnvironment(),
-            **{
-                **config,
-                "mode": "confirm",
-            },
-        )
-
-        info = agent.run("Test confirm to yolo switch")
-        assert info["exit_status"] == "Submitted"
-        assert info["submission"] == "switched and continued\n"
-        assert agent.config.mode == "auto"
-
-
-def test_mode_switch_during_keyboard_interrupt(model_factory):
-    """Test mode switching during keyboard interrupt handling."""
-    factory, config = model_factory
-    agent = InteractiveAgent(
-        model=factory(
-            [
-                ("Initial step", [{"command": "echo 'will be interrupted'"}]),
-                (
-                    "Recovery",
-                    [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'recovered after mode switch'"}],
-                ),
-            ]
-        ),
-        env=LocalEnvironment(),
-        **{
-            **config,
-            "mode": "confirm",
-        },
-    )
-
-    # Mock the query to raise KeyboardInterrupt on first call
-    original_query = agent.query
-    call_count = 0
-
-    def mock_query(*args, **kwargs):
-        nonlocal call_count
-        call_count += 1
-        if call_count == 1:
-            raise KeyboardInterrupt()
-        return original_query(*args, **kwargs)
-
-    with mock_prompts(
-        [
-            "/auto",  # Switch mode and wait for another input
-            "",  # Explicitly continue after the interruption
-            "",  # No further task after completion
-        ]
-    ):
-        with patch.object(agent, "query", side_effect=mock_query):
-            info = agent.run("Test interrupt mode switch")
-
-    assert info["exit_status"] == "Submitted"
-    assert info["submission"] == "recovered after mode switch\n"
-    assert agent.config.mode == "auto"
-    # Should have interruption message
-    interrupt_messages = [msg for msg in agent.messages if "Temporary interruption caught" in get_text(msg)]
-    assert len(interrupt_messages) == 1
-
-
-def test_already_in_mode_behavior(model_factory):
-    """Test behavior when trying to switch to the same mode."""
-    factory, config = model_factory
-    with mock_prompts(
-        [
-            "/confirm",  # Try to switch to confirm mode when already in confirm mode
-            "",  # Confirm action after the "already in mode" recursive prompt
-            "",  # No new task when agent wants to finish
-        ]
-    ):
-        agent = InteractiveAgent(
-            model=factory(
-                [
-                    (
-                        "Test action",
-                        [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'already in mode'"}],
-                    ),
-                ]
-            ),
-            env=LocalEnvironment(),
-            **{
-                **config,
-                "mode": "confirm",
-            },
-        )
-
-        info = agent.run("Test already in mode")
-        assert info["exit_status"] == "Submitted"
-        assert info["submission"] == "already in mode\n"
-        assert agent.config.mode == "confirm"
-
-
-def test_all_mode_transitions_yolo_to_others(model_factory):
-    """Test transitions from yolo mode to other modes."""
-    factory, config = model_factory
-    with mock_prompts(
-        [
-            "/confirm",  # Switch from yolo to confirm
-            "",  # Confirm action in confirm mode
-            "",  # No new task when agent wants to finish
-        ]
-    ):
-        agent = InteractiveAgent(
-            model=factory(
-                [
-                    ("First action", [{"command": "echo 'yolo action'"}]),
-                    (
-                        "Second action",
-                        [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'confirm action'"}],
-                    ),
-                ]
-            ),
-            env=LocalEnvironment(),
-            **{
-                **config,
-                "mode": "yolo",
-            },
-        )
-
-        # Trigger first action in yolo mode (should execute without confirmation)
-        # Then interrupt to switch mode
-        original_query = agent.query
-        call_count = 0
-
-        def mock_query(*args, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            if call_count == 2:  # Interrupt on second query
-                raise KeyboardInterrupt()
-            return original_query(*args, **kwargs)
-
-        with patch.object(agent, "query", side_effect=mock_query):
-            info = agent.run("Test yolo to confirm transition")
-
-        assert info["exit_status"] == "Submitted"
-        assert info["submission"] == "confirm action\n"
-        assert agent.config.mode == "confirm"
-
-
-def test_all_mode_transitions_confirm_to_human(model_factory):
-    """Test transition from confirm mode to human mode."""
-    factory, config = model_factory
-    with mock_prompts(
-        [
-            "/shell",  # Switch from confirm to human (rejecting action)
-            "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'human command'",  # User enters command in human mode
-            "",  # No new task when agent wants to finish
-        ]
-    ):
-        agent = InteractiveAgent(
-            model=factory([("LM action", [{"command": "echo 'rejected action'"}])]),
-            env=LocalEnvironment(),
-            **{
-                **config,
-                "mode": "confirm",
-            },
-        )
-
-        info = agent.run("Test confirm to human transition")
-        assert info["exit_status"] == "Submitted"
-        assert info["submission"] == "human command\n"
-        assert agent.config.mode == "human"
-
-
-def test_help_command_from_different_contexts(model_factory):
-    """Test help command works from different contexts (confirmation, interrupt, human mode)."""
-    factory, config = model_factory
-    # Test help during confirmation
-    with mock_prompts(
-        [
-            "/help",  # Show help during confirmation
-            "",  # Confirm after help
-            "",  # No new task when agent wants to finish
-        ]
-    ):
-        with patch("litecode_agent.agents.interactive.console.print") as mock_print:
-            agent = InteractiveAgent(
-                model=factory(
-                    [
-                        (
-                            "Test action",
-                            [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'help works'"}],
-                        ),
-                    ]
-                ),
-                env=LocalEnvironment(),
-                **{
-                    **config,
-                    "mode": "confirm",
-                },
-            )
-
-            info = agent.run("Test help from confirmation")
-            assert info["exit_status"] == "Submitted"
-            assert info["submission"] == "help works\n"
-            # Verify help was shown
-            help_calls = [call for call in mock_print.call_args_list if "/resume" in str(call)]
-            assert len(help_calls) > 0
-
-
-def test_help_command_from_human_mode(model_factory):
-    """Test help command works from human mode."""
-    factory, config = model_factory
-    with mock_prompts(
-        [
-            "/help",  # Show help in human mode
-            "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'help in human mode'",  # User command after help
-            "",  # No new task when agent wants to finish
-        ]
-    ):
-        with patch("litecode_agent.agents.interactive.console.print") as mock_print:
-            agent = InteractiveAgent(
-                model=factory([]),  # LM shouldn't be called
-                env=LocalEnvironment(),
-                **{
-                    **config,
-                    "mode": "human",
-                },
-            )
-
-            info = agent.run("Test help from human mode")
-            assert info["exit_status"] == "Submitted"
-            assert info["submission"] == "help in human mode\n"
-            # Verify help was shown
-            help_calls = [call for call in mock_print.call_args_list if "/resume" in str(call)]
-            assert len(help_calls) > 0
-
-
-def test_complex_mode_switching_sequence(model_factory):
-    """Test complex sequence of mode switches across different contexts."""
-    factory, config = model_factory
-    agent = InteractiveAgent(
-        model=factory(
-            [
-                ("Action 1", [{"command": "echo 'action1'"}]),
-                ("Action 2", [{"command": "echo 'action2'"}]),
-                ("Action 3", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'final action'"}]),
-            ]
-        ),
-        env=LocalEnvironment(),
-        **{
-            **config,
-            "mode": "confirm",
-        },
-    )
-
-    # Mock interruption on second query
-    original_query = agent.query
-    call_count = 0
-
-    def mock_query(*args, **kwargs):
-        nonlocal call_count
-        call_count += 1
-        if call_count == 2:
-            raise KeyboardInterrupt()
-        return original_query(*args, **kwargs)
-
-    with mock_prompts(
-        [
-            "/auto",  # Confirm->Yolo during first action confirmation
-            "/shell",  # Yolo->Human during interrupt
-            "/confirm",  # Human->Confirm in human mode
-            "",  # Confirm final action
-            "",  # No new task when agent wants to finish
-            "",  # Extra empty input for any additional prompts
-            "",  # Extra empty input for any additional prompts
-        ]
-    ):
-        with patch.object(agent, "query", side_effect=mock_query):
-            info = agent.run("Test complex mode switching")
-
-    assert info["exit_status"] == "Submitted"
-    assert info["submission"] == "final action\n"
-    assert agent.config.mode == "confirm"  # Should end in confirm mode
 
 
 def test_limits_exceeded_with_user_continuation(model_factory):
@@ -843,7 +278,6 @@ def test_limits_exceeded_with_user_continuation(model_factory):
             **config,
             "step_limit": 10,  # High enough to not interfere initially
             "cost_limit": 0.5,  # Will be exceeded with first model call (cost=0.6),
-            "mode": "yolo",  # Use yolo mode to avoid confirmation prompts,
         },
     )
 
@@ -887,7 +321,6 @@ def test_limits_exceeded_multiple_times_with_continuation(model_factory):
             **config,
             "step_limit": 1,  # Will be exceeded after first step
             "cost_limit": 100.0,  # High enough to not interfere,
-            "mode": "yolo",
         },
     )
 
@@ -905,7 +338,7 @@ def test_limits_exceeded_multiple_times_with_continuation(model_factory):
 
 
 def test_limits_exceeded_non_interactive_stops_cleanly(model_factory):
-    """Without a terminal (e.g. `--yolo` in CI / a sandbox), a breached limit must
+    """Without a terminal (for example in CI), a breached limit must
     stop cleanly with a LimitsExceeded exit status instead of crashing on EOFError
     when trying to prompt for new limits."""
     factory, config = model_factory
@@ -919,7 +352,6 @@ def test_limits_exceeded_non_interactive_stops_cleanly(model_factory):
             **config,
             "step_limit": 10,
             "cost_limit": 0.5,
-            "mode": "yolo",
         },
     )
 
@@ -941,7 +373,7 @@ def test_time_exceeded_never_prompts(model_factory):
     agent = InteractiveAgent(
         model=factory([("Step 1", [{"command": "echo 'first step'"}])]),
         env=LocalEnvironment(),
-        **{**config, "step_limit": 10, "cost_limit": 100.0, "wall_time_limit_seconds": 1, "mode": "yolo"},
+        **{**config, "step_limit": 10, "cost_limit": 100.0, "wall_time_limit_seconds": 1},
     )
     agent._start_time = 0  # force the wall-clock budget to be already exhausted
 
@@ -960,9 +392,7 @@ def test_continue_after_completion_with_new_task(model_factory):
     factory, config = model_factory
     with mock_prompts(
         [
-            "",  # Confirm first action
             "Create a new file",  # Provide new task when agent wants to finish
-            "",  # Confirm second action for new task
             "",  # Don't provide another task after second completion (finish)
         ]
     ):
@@ -999,7 +429,6 @@ def test_continue_after_completion_without_new_task(model_factory):
     factory, config = model_factory
     with mock_prompts(
         [
-            "",  # Confirm first action
             "",  # Don't provide new task when agent wants to finish (empty input)
         ]
     ):
@@ -1030,11 +459,8 @@ def test_continue_after_completion_multiple_cycles(model_factory):
     factory, config = model_factory
     with mock_prompts(
         [
-            "",  # Confirm first action
             "Second task",  # Provide first new task
-            "",  # Confirm second action
             "Third task",  # Provide second new task
-            "",  # Confirm third action
             "",  # Don't provide another task (finish)
         ]
     ):
@@ -1061,46 +487,10 @@ def test_continue_after_completion_multiple_cycles(model_factory):
         assert "Third task" in get_text(new_task_messages[1])
 
 
-def test_continue_after_completion_in_yolo_mode(model_factory):
-    """Test continuation when starting in yolo mode (no confirmations needed)."""
-    factory, config = model_factory
-    with mock_prompts(
-        [
-            "Create a second task",  # Provide new task when agent wants to finish
-            "",  # Don't provide another task after second completion (finish)
-        ]
-    ):
-        agent = InteractiveAgent(
-            model=factory(
-                [
-                    ("First", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'first completed'"}]),
-                    (
-                        "Second",
-                        [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'second task completed'"}],
-                    ),
-                ]
-            ),
-            env=LocalEnvironment(),
-            **{
-                **config,
-                "mode": "yolo",  # Start in yolo mode
-            },
-        )
-
-        info = agent.run("Initial task")
-        assert info["exit_status"] == "Submitted"
-        assert info["submission"] == "second task completed\n"
-        assert agent.config.mode == "auto"
-        assert agent.n_calls == 2
-        # Should have the new task message
-        new_task_messages = [msg for msg in agent.messages if "Create a second task" in get_text(msg)]
-        assert len(new_task_messages) == 1
-
-
 def test_confirm_exit_enabled_asks_for_confirmation(model_factory):
     """Test that when confirm_exit=True, agent asks for confirmation before finishing."""
     factory, config = model_factory
-    with mock_prompts(["", ""]):  # Confirm action, then no new task (empty string to exit)
+    with mock_prompts([""]):
         agent = InteractiveAgent(
             model=factory(
                 [
@@ -1126,7 +516,7 @@ def test_submission_is_rendered_before_exit_confirmation(toolcall_config):
     agent = InteractiveAgent(
         model=model,
         env=LocalEnvironment(),
-        **{**toolcall_config, "mode": "auto", "confirm_exit": True},
+        **{**toolcall_config, "confirm_exit": True},
     )
     output = StringIO()
     agent.ui = TerminalUI("default", Console(file=output, color_system=None, width=100))
@@ -1148,7 +538,7 @@ def test_submission_is_rendered_before_exit_confirmation(toolcall_config):
 def test_confirm_exit_disabled_exits_immediately(model_factory):
     """Test that when confirm_exit=False, agent exits immediately without asking."""
     factory, config = model_factory
-    with mock_prompts([""]):  # Only confirm action, no exit confirmation needed
+    with mock_prompts([]):
         agent = InteractiveAgent(
             model=factory(
                 [
@@ -1172,7 +562,7 @@ def test_submitted_tool_call_is_recorded_as_executed(toolcall_config):
     agent = InteractiveAgent(
         model=make_tc_model([("Finish", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'done'"}])]),
         env=LocalEnvironment(),
-        **{**toolcall_config, "mode": "yolo", "confirm_exit": False},
+        **{**toolcall_config, "confirm_exit": False},
     )
 
     assert agent.run("Finish")["exit_status"] == "Submitted"
@@ -1185,9 +575,7 @@ def test_confirm_exit_with_new_task_continues_execution(model_factory):
     factory, config = model_factory
     with mock_prompts(
         [
-            "",  # Confirm first action
             "Please do one more thing",  # Provide new task instead of exiting
-            "",  # Confirm second action
             "",  # No new task on second exit confirmation
         ]
     ):
@@ -1253,37 +641,6 @@ def test_confirm_exit_config_field_can_be_set(model_factory):
     assert agent_without_confirm.config.confirm_exit is False
 
 
-def test_submission_help_then_human_mode(model_factory):
-    """Test: agent submits → /help shows help and reprompts → /shell switches to human → echo 'test' → see 'test'."""
-    factory, config = model_factory
-    with mock_prompts(
-        [
-            "/help",  # At submission prompt: show help, reprompt
-            "/shell",  # At submission prompt: switch to human mode
-            "echo 'test'",  # In human mode: run command
-            "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'done'",  # Submit from human mode
-            "",  # Confirm exit
-        ]
-    ):
-        with patch("litecode_agent.agents.interactive.console.print") as mock_print:
-            agent = InteractiveAgent(
-                model=factory(
-                    [("Finishing", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'initial'"}])],
-                ),
-                env=LocalEnvironment(),
-                **{**config, "mode": "yolo"},
-            )
-            info = agent.run("Solve the issue")
-    assert info["exit_status"] == "Submitted"
-    assert info["submission"] == "done\n"
-    assert agent.config.mode == "human"
-    assert agent.n_calls == 1
-    # Help was shown
-    assert any("/auto" in str(c) for c in mock_print.call_args_list)
-    # echo 'test' output is visible in the conversation
-    assert any("test" in get_text(msg) for msg in agent.messages)
-
-
 def test_submission_enter_quits(model_factory):
     """Test: agent submits → Enter → quit for real."""
     factory, config = model_factory
@@ -1293,7 +650,7 @@ def test_submission_enter_quits(model_factory):
                 [("Finishing", [{"command": "echo 'COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'\necho 'completed'"}])],
             ),
             env=LocalEnvironment(),
-            **{**config, "mode": "yolo"},
+            **config,
         )
         info = agent.run("Solve the issue")
     assert info["exit_status"] == "Submitted"

@@ -42,7 +42,6 @@ def test_configure_if_first_time_called():
             config_spec=[str(DEFAULT_CONFIG_FILE)],
             model_name="test-model",
             task="Test task",
-            yolo=False,
             output=None,
             model_class=None,
             agent_class=None,
@@ -67,7 +66,7 @@ def test_litecode_command_calls_run_interactive():
         mock_get_model.return_value = mock_model
         mock_environment = Mock()
         mock_get_env.return_value = mock_environment
-        mock_get_config.return_value = {"agent": {"system_template": "test", "mode": "confirm"}, "env": {}, "model": {}}
+        mock_get_config.return_value = {"agent": {"system_template": "test"}, "env": {}, "model": {}}
 
         # Setup mock agent instance
         mock_agent = Mock()
@@ -79,7 +78,6 @@ def test_litecode_command_calls_run_interactive():
             config_spec=[str(DEFAULT_CONFIG_FILE)],
             model_name="test-model",
             task="Test task",
-            yolo=False,
             output=None,
             model_class=None,
             agent_class=None,
@@ -111,7 +109,7 @@ def test_litecode_calls_prompt_when_no_task_provided():
         mock_get_model.return_value = mock_model
         mock_environment = Mock()
         mock_get_env.return_value = mock_environment
-        mock_get_config.return_value = {"agent": {"system_template": "test", "mode": "confirm"}, "env": {}, "model": {}}
+        mock_get_config.return_value = {"agent": {"system_template": "test"}, "env": {}, "model": {}}
 
         # Setup mock agent instance
         mock_agent = Mock()
@@ -123,7 +121,6 @@ def test_litecode_calls_prompt_when_no_task_provided():
             config_spec=[str(DEFAULT_CONFIG_FILE)],
             model_name="test-model",
             task=None,  # No task provided
-            yolo=False,
             output=None,
             model_class=None,
             agent_class=None,
@@ -164,7 +161,6 @@ def test_litecode_resumes_trajectory_without_starting_a_new_run(tmp_path):
             config_spec=[str(DEFAULT_CONFIG_FILE)],
             model_name="test-model",
             task=None,
-            yolo=False,
             output=None,
             model_class=None,
             agent_class=None,
@@ -194,7 +190,7 @@ def test_litecode_with_explicit_model():
         mock_environment = Mock()
         mock_get_env.return_value = mock_environment
         mock_get_config.return_value = {
-            "agent": {"system_template": "test", "mode": "yolo"},
+            "agent": {"system_template": "test"},
             "env": {},
             "model": {"default_config": "test"},
         }
@@ -209,7 +205,6 @@ def test_litecode_with_explicit_model():
             config_spec=[str(DEFAULT_CONFIG_FILE)],
             model_name="gpt-4",
             task="Test task with explicit model",
-            yolo=True,
             output=None,
             model_class=None,
             agent_class=None,
@@ -223,90 +218,6 @@ def test_litecode_with_explicit_model():
         mock_get_agent.assert_called_once()
         # Verify agent.run was called
         mock_agent.run.assert_called_once_with("Test task with explicit model")
-
-
-def test_yolo_mode_sets_correct_agent_config():
-    """Test that yolo mode sets the correct agent configuration."""
-    with (
-        patch("litecode_agent.run.litecode.configure_if_first_time"),
-        patch("litecode_agent.run.litecode.get_agent") as mock_get_agent,
-        patch("litecode_agent.run.litecode.get_model") as mock_get_model,
-        patch("litecode_agent.run.litecode.get_environment") as mock_get_env,
-        patch("litecode_agent.run.litecode.get_config_from_spec") as mock_get_config,
-    ):
-        # Setup mocks
-        mock_model = Mock()
-        mock_get_model.return_value = mock_model
-        mock_environment = Mock()
-        mock_get_env.return_value = mock_environment
-        mock_get_config.return_value = {"agent": {"system_template": "test"}, "env": {}, "model": {}}
-
-        # Setup mock agent instance
-        mock_agent = Mock()
-        mock_agent.run.return_value = {"exit_status": "Success", "submission": "Result"}
-        mock_get_agent.return_value = mock_agent
-
-        # Call main function with yolo=True
-        main(
-            config_spec=[str(DEFAULT_CONFIG_FILE)],
-            model_name="test-model",
-            task="Test yolo task",
-            yolo=True,
-            output=None,
-            model_class=None,
-            agent_class=None,
-            environment_class=None,
-        )
-
-        # Verify get_agent was called with yolo mode in config
-        mock_get_agent.assert_called_once()
-        args, kwargs = mock_get_agent.call_args
-        # The config (third positional arg) should contain the mode
-        assert args[2].get("mode") == "auto"
-        # Verify agent.run was called
-        mock_agent.run.assert_called_once_with("Test yolo task")
-
-
-def test_confirm_mode_sets_correct_agent_config():
-    """Test that when yolo=False, no explicit mode is set (defaults to None)."""
-    with (
-        patch("litecode_agent.run.litecode.configure_if_first_time"),
-        patch("litecode_agent.run.litecode.get_agent") as mock_get_agent,
-        patch("litecode_agent.run.litecode.get_model") as mock_get_model,
-        patch("litecode_agent.run.litecode.get_environment") as mock_get_env,
-        patch("litecode_agent.run.litecode.get_config_from_spec") as mock_get_config,
-    ):
-        # Setup mocks
-        mock_model = Mock()
-        mock_get_model.return_value = mock_model
-        mock_environment = Mock()
-        mock_get_env.return_value = mock_environment
-        mock_get_config.return_value = {"agent": {"system_template": "test"}, "env": {}, "model": {}}
-
-        # Setup mock agent instance
-        mock_agent = Mock()
-        mock_agent.run.return_value = {"exit_status": "Success", "submission": "Result"}
-        mock_get_agent.return_value = mock_agent
-
-        # Call main function with yolo=False (default)
-        main(
-            config_spec=[str(DEFAULT_CONFIG_FILE)],
-            model_name="test-model",
-            task="Test confirm task",
-            yolo=False,
-            output=None,
-            model_class=None,
-            agent_class=None,
-            environment_class=None,
-        )
-
-        # Verify get_agent was called with no explicit mode (defaults to None)
-        mock_get_agent.assert_called_once()
-        args, kwargs = mock_get_agent.call_args
-        # The config (third positional arg) should not contain mode when yolo=False
-        assert args[2].get("mode") is None
-        # Verify agent.run was called
-        mock_agent.run.assert_called_once_with("Test confirm task")
 
 
 def test_cost_limit_zero_is_preserved():
@@ -328,7 +239,6 @@ def test_cost_limit_zero_is_preserved():
             config_spec=[str(DEFAULT_CONFIG_FILE)],
             model_name="test-model",
             task="Test cost limit task",
-            yolo=False,
             cost_limit=0,
             output=None,
             model_class=None,
@@ -356,7 +266,7 @@ def test_litecode_help():
     assert "--config" in clean_output
     assert "--model" in clean_output
     assert "--task" in clean_output
-    assert "--auto-approve" in clean_output
+    assert "--auto-approve" not in clean_output
     assert "--resume" in clean_output
     assert "--output" in clean_output
 
@@ -376,7 +286,7 @@ def test_litecode_help_with_typer_runner():
     assert "--config" in clean_output
     assert "--model" in clean_output
     assert "--task" in clean_output
-    assert "--auto-approve" in clean_output
+    assert "--auto-approve" not in clean_output
     assert "--resume" in clean_output
     assert "--output" in clean_output
 
@@ -519,7 +429,6 @@ def test_exit_immediately_flag_sets_confirm_exit_false():
             config_spec=[str(DEFAULT_CONFIG_FILE)],
             model_name="test-model",
             task="Test task",
-            yolo=False,
             output=None,
             exit_immediately=True,  # This should set confirm_exit=False
             model_class=None,
@@ -558,7 +467,6 @@ def test_no_exit_immediately_flag_sets_confirm_exit_true():
             config_spec=[str(DEFAULT_CONFIG_FILE)],
             model_name="test-model",
             task="Test task",
-            yolo=False,
             output=None,
             model_class=None,
             agent_class=None,
@@ -609,25 +517,63 @@ def test_output_file_is_created(tmp_path, agent_class):
 
     output_file = tmp_path / "sessions" / "test.traj.json"
     config_file = tmp_path / "config.yaml"
-    config_file.write_text(json.dumps({
-        "agent": {"agent_class": agent_class, "mode": "auto", "system_template": "Use the provided tools.",
-                  "instance_template": "{{task}}", "cost_limit": 0, "memory": {"enabled": True}},
-        "model": {"model_class": "deterministic", "model_name": "deterministic", "cost_per_call": 0,
-                  "outputs": [
-                      {"role": "assistant", "content": "", "extra": {"actions": [
-                          {"name": "write_file", "arguments": {"path": "result.txt", "content": "saved\n"}}
-                      ]}},
-                      {"role": "assistant", "content": "Created result.txt", "extra": {"actions": []}},
-                  ]},
-        "tools": [{"type": "write_file"}],
-        "environment": {"cwd": str(tmp_path)},
-    }))
+    config_file.write_text(
+        json.dumps(
+            {
+                "agent": {
+                    "agent_class": agent_class,
+                    "system_template": "Use the provided tools.",
+                    "instance_template": "{{task}}",
+                    "cost_limit": 0,
+                    "memory": {"enabled": True},
+                },
+                "model": {
+                    "model_class": "deterministic",
+                    "model_name": "deterministic",
+                    "cost_per_call": 0,
+                    "outputs": [
+                        {
+                            "role": "assistant",
+                            "content": "",
+                            "extra": {
+                                "actions": [
+                                    {"name": "write_file", "arguments": {"path": "result.txt", "content": "saved\n"}}
+                                ]
+                            },
+                        },
+                        {"role": "assistant", "content": "Created result.txt", "extra": {"actions": []}},
+                    ],
+                },
+                "tools": [{"type": "write_file"}],
+                "environment": {"cwd": str(tmp_path)},
+            }
+        )
+    )
     process = subprocess.run(
-        [sys.executable, "-m", "litecode_agent", "--task", "Create result.txt", "--config", str(config_file),
-         "--output", str(output_file), "--unsafe-local", "--no-tui", "--exit-immediately"],
-        cwd=tmp_path, env=os.environ | {"LITECODE_CONFIGURED": "true", "LITECODE_SILENT_STARTUP": "1",
-                                      "LITECODE_GLOBAL_CONFIG_DIR": str(tmp_path / "config")},
-        capture_output=True, text=True, timeout=30,
+        [
+            sys.executable,
+            "-m",
+            "litecode_agent",
+            "--task",
+            "Create result.txt",
+            "--config",
+            str(config_file),
+            "--output",
+            str(output_file),
+            "--unsafe-local",
+            "--no-tui",
+            "--exit-immediately",
+        ],
+        cwd=tmp_path,
+        env=os.environ
+        | {
+            "LITECODE_CONFIGURED": "true",
+            "LITECODE_SILENT_STARTUP": "1",
+            "LITECODE_GLOBAL_CONFIG_DIR": str(tmp_path / "config"),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
     assert process.returncode == 0, process.stdout + process.stderr
     assert (tmp_path / "result.txt").read_text() == "saved\n"

@@ -103,7 +103,6 @@ agent:
     ```
   step_limit: 0
   cost_limit: 3.
-  mode: confirm
   display_mode: default
   render_markdown: true
   render_tool_output: true

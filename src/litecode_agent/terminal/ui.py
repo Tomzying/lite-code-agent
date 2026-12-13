@@ -9,7 +9,7 @@ from rich.segment import Segment
 from rich.style import Style
 from rich.text import Text
 
-from litecode_agent.terminal.commands import COMMANDS, MODES, USER_ICON
+from litecode_agent.terminal.commands import COMMANDS, USER_ICON
 from litecode_agent.terminal.theme import (
     AGENT_COLOR,
     ERROR_COLOR,
@@ -46,8 +46,9 @@ def notice_block(title: str, body: str = "", *, style: str = NOTICE_COLOR) -> Pa
 def model_label(model, *, resolved: bool = True) -> str:
     configured = getattr(model.config, "model_name", type(model).__name__)
     options = getattr(model.config, "model_kwargs", {})
-    provider = ((options.get("custom_llm_provider") if isinstance(options, dict) else None)
-                or (configured.split("/", 1)[0] if "/" in configured else getattr(model, "provider", "unknown")))
+    provider = (options.get("custom_llm_provider") if isinstance(options, dict) else None) or (
+        configured.split("/", 1)[0] if "/" in configured else getattr(model, "provider", "unknown")
+    )
     name = (getattr(model, "response_model", None) if resolved else None) or configured
     return name if name.startswith(provider + "/") else f"{provider}/{name}"
 
@@ -64,10 +65,16 @@ def message_parts(role: str, content: str, width: int, *, markdown: bool = True)
         parts = [
             AgentMarkdown("**◆ Agent:** " + content)
             if role != "user" and markdown
-            else Text.assemble((label + " ", f"bold {color}"), (content, f"bold {AGENT_COLOR}" if role == "user" else ""))
+            else Text.assemble(
+                (label + " ", f"bold {color}"), (content, f"bold {AGENT_COLOR}" if role == "user" else "")
+            )
         ]
     else:
-        body = AgentMarkdown(content) if role != "user" and markdown else Text(content, style=f"bold {AGENT_COLOR}" if role == "user" else "")
+        body = (
+            AgentMarkdown(content)
+            if role != "user" and markdown
+            else Text(content, style=f"bold {AGENT_COLOR}" if role == "user" else "")
+        )
         parts = [Text(label, style=f"bold {color}"), Text(""), Padding(body, (0, 0, 0, 2))]
     return parts
 
@@ -86,7 +93,7 @@ class TerminalUI:
     def activity(self, message: str):
         return self.console.status(message) if self.mode in {"default", "verbose"} else nullcontext()
 
-    def session(self, *, version: str, model: str, environment: str, agent_mode: str) -> None:
+    def session(self, *, version: str, model: str, environment: str) -> None:
         if self.mode == "quiet":
             return
         self.console.print(f"[bold cyan]litecode[/bold cyan] [dim]v{version}[/dim]\n[dim]{model} · {environment}[/dim]")
@@ -98,7 +105,9 @@ class TerminalUI:
         if self.verbose:
             self.console.print("[dim]Config: " + ", ".join(specs) + "[/dim]")
 
-    def resumed(self, path: Path | str, *, messages: int, steps: int, cost: float | str, waiting_for_task: bool = False) -> None:
+    def resumed(
+        self, path: Path | str, *, messages: int, steps: int, cost: float | str, waiting_for_task: bool = False
+    ) -> None:
         if self.mode != "quiet":
             self.notice(
                 "Session restored",
@@ -138,12 +147,13 @@ class TerminalUI:
             + "/help help[/dim]"
         )
 
-    def command_help(self, mode: str, *, multiline: bool = False) -> None:
+    def command_help(self, *, multiline: bool = False) -> None:
         rows = "\n".join(f"{command.name:<11}  {command.description}" for command in COMMANDS)
         self.notice(
             "Commands",
-            rows
-            + "\n\nEnter send   Ctrl+J or Esc+Enter newline   Ctrl+V paste text/image   Esc Esc pause\nAfter completion: enter a new task, or empty Enter to finish.",
+            rows + "\n\n!command run shell directly   Delete ! return to Agent\n"
+            "Enter send   Ctrl+J or Esc+Enter newline   Ctrl+V paste text/image   Esc Esc pause\n"
+            "After completion: enter a new task, or empty Enter to finish.",
         )
 
     def system(self, content: str) -> None:
@@ -200,23 +210,22 @@ class TerminalUI:
 
     def limits(self, *, steps: int, step_limit: int, cost: float | str, cost_limit: float) -> None:
         self.notice(
-            "Limit reached", f"steps {steps}/{step_limit or '∞'} · "
-            f"cost {format_cost(cost)}/${cost_limit or '∞'}"
+            "Limit reached", f"steps {steps}/{step_limit or '∞'} · cost {format_cost(cost)}/${cost_limit or '∞'}"
         )
 
     def compaction(self, omitted: int, kept_turns: int | None) -> None:
         if self.mode != "quiet":
             self.notice(
-                "Context compacted", f"omitted {omitted} old messages"
-                + (f" · kept {kept_turns} turns" if kept_turns else "")
+                "Context compacted",
+                f"omitted {omitted} old messages" + (f" · kept {kept_turns} turns" if kept_turns else ""),
             )
 
-    def final(self, extra: dict, content: str, *, elapsed: float | None = None, cost: float | str | None = None) -> None:
+    def final(
+        self, extra: dict, content: str, *, elapsed: float | None = None, cost: float | str | None = None
+    ) -> None:
         details = extra.get("submission_details", {})
         status = details.get("status") or extra.get("task_status") or extra.get("exit_status", "finished")
-        color = (
-            TOOL_COLOR if status in {"completed", "Submitted", "Success", "blocked"} else ERROR_COLOR
-        )
+        color = TOOL_COLOR if status in {"completed", "Submitted", "Success", "blocked"} else ERROR_COLOR
         summary = details.get("summary") or extra.get("submission") or content
         self.message("agent", summary or "")
         if tests := details.get("tests"):
@@ -236,17 +245,15 @@ class TerminalUI:
         if self.mode != "quiet":
             self.notice("Saved", self._short_path(path))
 
-    def exit_summary(self, *, name: str, model: str, elapsed: float, cost: float | str, calls: int, path: Path | None) -> None:
+    def exit_summary(
+        self, *, name: str, model: str, elapsed: float, cost: float | str, calls: int, path: Path | None
+    ) -> None:
         self.notice(
             "Session ended",
             f"Session       {name}\nModel         {model}\nElapsed       {format_duration(elapsed)} (this run)\n"
             f"Session cost  {format_cost(cost)}\nModel calls   {calls} (session total)\n"
             f"Saved to      {path.resolve() if path and path.is_file() else 'Not saved'}",
         )
-
-    def switched_mode(self, mode: str) -> None:
-        if not self.fullscreen:
-            self.notice(MODES[mode][1])
 
     @staticmethod
     def _result_facts(extra: dict) -> list[str]:

@@ -64,10 +64,9 @@ class LazyPromptSession:
         self._session = None
 
     def prompt(self, *args, **kwargs) -> str:
-        mode = kwargs.pop("mode", "auto")
         input_kind = kwargs.pop("input_kind", "task")
         if handler := screen_prompt.get():
-            return handler(*args, mode=mode, input_kind=input_kind, **kwargs)
+            return handler(*args, input_kind=input_kind, **kwargs)
         if self._session is None:
             self._session = PromptSession(
                 history=FileHistory(global_config_dir / "interactive_history.txt"),
@@ -76,10 +75,21 @@ class LazyPromptSession:
                 complete_while_typing=True,
                 key_bindings=_message_key_bindings() if self.multiline else None,
             )
-        icon, _, color, _ = MODES[mode]
+
+        def prompt_message():
+            mode = (
+                "human"
+                if input_kind in {"task", "pause"} and self._session.default_buffer.text.startswith("!")
+                else "auto"
+            )
+            icon, _, color, _ = MODES[mode]
+            return HTML(f'<style fg="{color}">{icon} </style>')
+
         return self._session.prompt(
-            HTML(f'<style fg="{color}">{icon} </style>'),
-            style=Style.from_dict({"completion-menu.completion.current": f"bg:{SELECTION_BACKGROUND} {SELECTION_FOREGROUND}"}),
+            prompt_message,
+            style=Style.from_dict(
+                {"completion-menu.completion.current": f"bg:{SELECTION_BACKGROUND} {SELECTION_FOREGROUND}"}
+            ),
             **kwargs,
         )
 
@@ -88,9 +98,9 @@ prompt_session = LazyPromptSession()
 _multiline_prompt_session = LazyPromptSession(multiline=True)
 
 
-def select_option(options: list[str], current: str = "", *, mode: str = "auto", kind: str = "model") -> str:
+def select_option(options: list[str], current: str = "", *, kind: str = "model") -> str:
     if handler := screen_prompt.get():
-        return handler(mode=mode, input_kind=kind, choices=options, selected=current)
+        return handler(input_kind=kind, choices=options, selected=current)
     bindings = KeyBindings()
 
     @bindings.add("c-n", eager=True)
