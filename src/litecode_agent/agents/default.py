@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from litecode_agent import Environment, Model, __version__, global_config_dir
 from litecode_agent.agents.execution_failures import BLOCKING_CATEGORIES, ExecutionFailures, denoise_failures
+from litecode_agent.config import builtin_config_dir, get_config_from_spec
 from litecode_agent.environments.local import LocalEnvironment
 from litecode_agent.exceptions import (
     ContextBudgetExceeded,
@@ -232,6 +233,15 @@ class DefaultAgent:
         self.extra_template_vars["task"] = goal
         self.n_consecutive_format_errors = 0
         self.start_task()
+        saved = trajectory.get("info", {}).get("config", {})
+        template = self.config.system_template
+        if (
+            self.messages[0].get("role") == "system"
+            and saved.get("tools") != self.tools.names
+            and saved.get("agent", {}).get("system_template") == template
+            and template == get_config_from_spec(builtin_config_dir / "litecode.yaml")["agent"]["system_template"]
+        ):
+            self.messages[0] = self.model.format_message(role="system", content=self._render_template(template))
 
     def resume(self, trajectory: dict, task: str = "") -> dict:
         self.restore_session(trajectory, task)

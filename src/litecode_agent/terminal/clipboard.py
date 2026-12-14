@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from litecode_agent import global_config_dir
+from litecode_agent.models.utils.openai_multimodal import register_clipboard_image
 
 SCRIPT = """
 ObjC.import('AppKit');
@@ -36,5 +37,6 @@ def clipboard_content(payload: dict, directory: Path) -> str:
         return payload.get("text") or ""
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"clipboard-{uuid4().hex}.png"
-    path.write_bytes(base64.b64decode(payload["image"], validate=True))
-    return f"[Attached image: {path.resolve()}]"
+    data = base64.b64decode(payload["image"], validate=True)
+    path.write_bytes(data)
+    return register_clipboard_image(path, data)

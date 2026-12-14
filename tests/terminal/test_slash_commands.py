@@ -372,3 +372,49 @@ async def test_tab_completes_workspace_paths_only(tmp_path):
             screen.answers.put("/quit")
     screen.executor.shutdown()
     assert screen.result.result() == "检查 @source/中文.py"
+
+
+def test_bad_sessions_are_skipped_and_draft_title_does_not_overwrite(tmp_path):
+    from litecode_agent.session import SessionError
+
+    path = new_session_path(tmp_path)
+    saved = {"trajectory_format": "lite-code-agent-1", "messages": [{"role": "user", "content": "keep"}]}
+    write_trajectory(path, saved)
+    agent = make_agent(output_path=path)
+    agent.handle_command("/name draft")
+    assert agent.session_info["title"] == "draft" and load_session(path).title == "keep"
+    for data in (
+        b"\xff",
+        json.dumps(saved | {"session": None}).encode(),
+        json.dumps(saved | {"info": {"config": None}}).encode(),
+    ):
+        bad = new_session_path(tmp_path)
+        bad.write_bytes(data)
+        with pytest.raises(SessionError):
+            load_session(bad)
+    assert [s.title for s in list_sessions(tmp_path)] == ["keep"]
+
+
+def test_restore_refreshes_only_builtin_tool_instructions(tmp_path):
+    from litecode_agent.config import get_config_from_spec
+    from litecode_agent.tools import get_tools
+
+    for template in (get_config_from_spec("litecode.yaml")["agent"]["system_template"], "custom system"):
+        agent = InteractiveAgent(
+            DeterministicModel(outputs=[make_output("done", [])]),
+            LocalEnvironment(cwd=str(tmp_path)),
+            system_template=template,
+            instance_template="{{task}}",
+            tools=get_tools([{"type": "apply_patch"}]),
+            confirm_exit=False,
+        )
+        agent.run("first")
+        saved = agent.serialize()
+        agent.tools = get_tools([{"type": "edit_file"}])
+        agent.restore_session(saved)
+        prompt = agent.context_messages()[0]["content"]
+        if template == "custom system":
+            assert prompt == template
+        else:
+            assert "apply_patch" in saved["messages"][0]["content"]
+            assert "edit_file" in prompt and "apply_patch" not in prompt

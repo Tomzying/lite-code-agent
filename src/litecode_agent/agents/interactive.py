@@ -242,12 +242,14 @@ class InteractiveAgent(DefaultAgent):
             self._show_resume_task = True
 
     def _interrupt(self, content: str, *, itype: str = "UserInterruption") -> NoReturn:
-        raise UserInterruption({"role": "user", "content": content, "extra": {"interrupt_type": itype}})
+        raise UserInterruption(self.model.format_message(role="user", content=content, extra={"interrupt_type": itype}))
 
     def add_messages(self, *messages: dict) -> list[dict]:
         for msg in messages:
             role, content = message_role(msg), get_content_string(msg)
             extra = msg.get("extra", {})
+            if role == "user" and "[Image unavailable. Paste the image again.]" in content:
+                self.ui.notice("Image unavailable", "Paste the image again.", style=WARNING_COLOR)
             if extra.get("initial_task"):
                 continue
             if role == "user":
@@ -633,7 +635,8 @@ class InteractiveAgent(DefaultAgent):
         if command == "/name":
             if argument:
                 self.session_info.update(title=" ".join(argument.split()), title_source="user")
-                self.save(self.config.output_path)
+                if self.messages:
+                    self.save(self.config.output_path)
             self.ui.notice("Session name", self.session_info.get("title") or "Unnamed. Use /name <name>.")
             return ""
         if command == "/clear":
@@ -756,7 +759,7 @@ class InteractiveAgent(DefaultAgent):
             options = []
             for index, session in enumerate(sessions, 1):
                 options.append(
-                    f"{index} · {datetime.fromtimestamp(session.path.stat().st_mtime):%m-%d %H:%M} · "
+                    f"{index} · {datetime.fromtimestamp(session.modified):%m-%d %H:%M} · "
                     f"{' '.join(session.title.split())[:60]} · "
                     f"{'completed' if session.is_completed else 'interrupted'} · "
                     f"{session.data.get('info', {}).get('config', {}).get('model', {}).get('model_name', 'unknown')}"

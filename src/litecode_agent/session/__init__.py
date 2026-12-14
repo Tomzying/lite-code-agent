@@ -17,6 +17,7 @@ class SessionError(ValueError):
 class Session:
     path: Path
     data: dict[str, Any]
+    modified: float = 0.0
 
     @property
     def messages(self) -> list[dict]:
@@ -71,8 +72,9 @@ class Session:
 def load_session(path: Path | str) -> Session:
     path = Path(path).expanduser().resolve()
     try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError) as e:
+        modified = path.stat().st_mtime
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         raise SessionError(f"Cannot read trajectory {path}: {e}") from e
     if not isinstance(data, dict) or data.get("trajectory_format") != "lite-code-agent-1":
         raise SessionError("Unsupported trajectory format; expected 'lite-code-agent-1'.")
@@ -80,10 +82,24 @@ def load_session(path: Path | str) -> Session:
         raise SessionError("Trajectory has no conversation messages.")
     if not all(isinstance(message, dict) for message in data["messages"]):
         raise SessionError("Trajectory messages must be objects.")
+    for key in ("session", "info", "memory", "output_store", "context_stats"):
+        if not isinstance(data.get(key, {}), dict):
+            raise SessionError(f"Invalid {key} in {path}")
+    config = data.get("info", {}).get("config", {})
+    if not isinstance(config, dict) or any(
+        not isinstance(config.get(k, {}), dict) for k in ("model", "agent", "environment")
+    ):
+        raise SessionError(f"Invalid configuration in {path}")
+    if any(not isinstance(m.get("extra", {}), dict) for m in data["messages"]):
+        raise SessionError(f"Invalid message metadata in {path}")
+    if not isinstance(data.get("session", {}).get("title", ""), str) or not isinstance(
+        data.get("memory", {}).get("goal", ""), str
+    ):
+        raise SessionError(f"Invalid title or goal in {path}")
     outputs = path.with_suffix(".outputs")
     if outputs.is_dir() and "output_store" in data:
         data["output_store"]["root"] = str(outputs)
-    return Session(path, data)
+    return Session(path, data, modified)
 
 
 __all__ = ["Session", "SessionError", "load_session"]
@@ -105,7 +121,7 @@ def list_sessions(directory: Path, current: Path | None = None) -> list[Session]
         paths.update(current.parent.glob("*.traj.json"))
     sessions = []
     seen = set()
-    for path in sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True):
+    for path in paths:
         if current and path.resolve() == current.resolve():
             continue
         try:
@@ -116,7 +132,7 @@ def list_sessions(directory: Path, current: Path | None = None) -> list[Session]
         if identity not in seen:
             sessions.append(session)
             seen.add(identity)
-    return sessions
+    return sorted(sessions, key=lambda session: session.modified, reverse=True)
 
 
 def write_trajectory(path: Path, data: dict) -> None:

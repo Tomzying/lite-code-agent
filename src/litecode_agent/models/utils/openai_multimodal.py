@@ -2,9 +2,40 @@
 
 import base64
 import copy
+import hashlib
 import re
 from pathlib import Path
 from typing import Any
+
+_attachments: dict[str, bytes] = {}
+
+
+def register_clipboard_image(path: Path, data: bytes) -> str:
+    marker = f"[Attached image: {path.resolve()}]"
+    _attachments[marker] = hashlib.sha256(data).digest()
+    return marker
+
+
+def _attachment(match: re.Match) -> str:
+    marker = match[0]
+    missing = "[Image unavailable. Paste the image again.]"
+    if marker not in _attachments:
+        return missing
+    path = Path(match[1])
+    if path.is_symlink() or not path.is_file():
+        return missing
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return missing
+    if hashlib.sha256(data).digest() != _attachments[marker]:
+        return missing
+    return (
+        "<LITECODE_MULTIMODAL_CONTENT><CONTENT_TYPE>image_url</CONTENT_TYPE>data:image/png;base64,"
+        + base64.b64encode(data).decode()
+        + "</LITECODE_MULTIMODAL_CONTENT>"
+    )
+
 
 DEFAULT_MULTIMODAL_REGEX = (
     r"(?s)<LITECODE_MULTIMODAL_CONTENT><CONTENT_TYPE>(.+?)</CONTENT_TYPE>(.+?)</LITECODE_MULTIMODAL_CONTENT>"
@@ -37,14 +68,15 @@ def expand_multimodal_content(content: Any, *, pattern: str) -> Any:
     """Recursively expand multimodal content in messages.
     Note: Returns copy of content, original content is not modified.
     """
-    if isinstance(content, dict) and isinstance(content.get("content"), str) and "[Attached image: /" in content["content"]:
+    if (
+        isinstance(content, dict)
+        and content.get("role") == "user"
+        and not content.get("extra", {}).get("memory_context")
+        and isinstance(content.get("content"), str)
+        and "[Attached image: /" in content["content"]
+    ):
         content = dict(content)
-        content["content"] = re.sub(
-            r"\[Attached image: (/[^\n]+?)\]",
-            lambda match: "<LITECODE_MULTIMODAL_CONTENT><CONTENT_TYPE>image_url</CONTENT_TYPE>data:image/png;base64,"
-            + base64.b64encode(Path(match[1]).read_bytes()).decode() + "</LITECODE_MULTIMODAL_CONTENT>",
-            content["content"],
-        )
+        content["content"] = re.sub(r"\[Attached image: (/[^\n]+?)\]", _attachment, content["content"])
         pattern = DEFAULT_MULTIMODAL_REGEX
     if not pattern:
         return content
