@@ -33,10 +33,14 @@
 - **L3 预算驱动增量压缩**：结合模型上下文窗口动态推导输入/输出 Token 预算（[`budget.py`](src/litecode_agent/models/utils/budget.py)），在完整交互轮边界执行带预算校验与失败指纹防重机制的增量摘要（[`default.py`](src/litecode_agent/agents/default.py)）。
 
 ### 4. 只读 Subagent 与代码定位评测
+- **并发只读探索与上下文隔离**：[`explore_codebase`](src/litecode_agent/agents/subagent.py) 支持在 macOS Seatbelt 禁写边界下并行委派最多 3 个只读子任务（仅开放 `search_code` 与 `read_file`，禁止递归），各子任务独立维护上下文并共享父任务调用预算，主会话按原顺序接收摘要与经过路径/行号校验的结构化证据。
+- **SWE-bench Verified 10 仓库 30 题三组对照（90 轮）**：使用 `gpt-6-luna`（`reasoning=low`）分层评测（单文件 / 同目录多文件 / 跨目录多文件各 10 题），完整实验设计、调用开销与逐题明细见 [`docs/benchmarks/localization.md`](docs/benchmarks/localization.md)：
 
-[`explore_codebase`](src/litecode_agent/agents/subagent.py) 可在 macOS Seatbelt 下委派最多三个只读子任务。子任务各自维护上下文，仅使用 `search_code` 与 `read_file`，共享父任务的调用预算。全屏界面实时显示进度，主会话按原顺序接收摘要和通过文件及行号检查的引用。
-
-在 SWE-bench Verified 的 30 道文件定位题上，GPT-6-Luna 每题每组运行一次。三个子任务从串行改为并行后，平均耗时从 **87.69 秒降至 45.51 秒（下降 48.1%）**，两组 Hit@1 均为 24/30。主会话直接搜索耗时最短（37.49 秒），Hit@1 为 22/30。[实验设计、调用开销与逐题结果](docs/benchmarks/localization.md)
+| 组别 | 全量 Hit@1 (30 题) | 跨目录 Hit@1 (10 题) | Recall@5 | 平均耗时 | 主会话峰值 Token |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A 单 Agent | 73.3% (22/30) | 70.0% (7/10) | 75.8% | 37.5s | 6,334 *(29/30)* |
+| B 串行 Subagent (`max_workers=1`) | **80.0%** (24/30) | **90.0%** (9/10) | 73.6% | 87.7s | 5,808 |
+| **C 并行 Subagent (`max_workers=3`)** | **80.0%** (24/30) | **90.0%** (9/10) | **79.4%** | **45.5s** (**-48.1%** vs B) | **5,552** (**-12.3%** vs A) |
 
 ### 5. `apply_patch` 补丁引擎与 Explicit Edit 对照评测
 - **跨文件批处理与四级渐进匹配**：[`codex_patch.py`](src/litecode_agent/tools/codex_patch.py) 支持单次调用跨文件增/删/改/移与多区块更新，内置四级上下文匹配（精确 → 去尾空白 → 去首尾空白 → Unicode 标点/空白归一化），并在修改时逐字节保留原文件 CRLF/LF 行尾与末尾换行符状态。
