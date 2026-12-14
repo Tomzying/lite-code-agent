@@ -55,12 +55,14 @@ class Finding(BaseModel):
     evidence: list[Evidence]
 
 
-def finding(status: str, answer: str, env: SandboxEnvironment) -> Finding:
+def finding(status: str, answer: str, env: SandboxEnvironment, *, deadline: float | None = None) -> Finding:
     summary = answer[:1200]
     evidence = []
     refs = dict.fromkeys(re.findall(r"([\w./-]+\.\w+):([1-9]\d{0,7})\b", summary))
     readers = get_tools(READ_TOOLS)
     for path, line in list(refs)[:5]:
+        if deadline is not None and time.monotonic() >= deadline:
+            break
         if Path(path).is_absolute() or ".." in Path(path).parts:
             continue
         result = readers.execute(
@@ -125,7 +127,8 @@ def explore(parent: DefaultAgent, tasks: list[str], *, max_workers: int, step_li
             output_path=root / f"{index}.traj.json",
             memory={"enabled": True},
         )
-        env.cancel_requested = getattr(parent, "stop_requested", None)
+        parent_stop = getattr(parent, "stop_requested", None)
+        env.cancel_requested = lambda: stop.is_set() or time.monotonic() >= deadline or bool(parent_stop and parent_stop())
 
         def check_child() -> None:
             check()
@@ -135,7 +138,7 @@ def explore(parent: DefaultAgent, tasks: list[str], *, max_workers: int, step_li
         child.model.set_interrupt_check(check_child)
         try:
             result = child.run(tasks[index])
-            return finding(result["exit_status"], result.get("submission", ""), env)
+            return finding(result["exit_status"], result.get("submission", ""), env, deadline=deadline)
         finally:
             reports[index].update(
                 calls=child.n_calls,

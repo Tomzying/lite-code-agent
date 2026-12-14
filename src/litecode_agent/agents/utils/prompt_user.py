@@ -58,6 +58,12 @@ class SlashCompleter(Completer):
             )
 
 
+class TaskHistory(FileHistory):
+    def append_string(self, string: str) -> None:
+        if not string.startswith("!"):
+            super().append_string(string)
+
+
 class LazyPromptSession:
     def __init__(self, *, multiline: bool = False):
         self.multiline = multiline
@@ -69,7 +75,7 @@ class LazyPromptSession:
             return handler(*args, input_kind=input_kind, **kwargs)
         if self._session is None:
             self._session = PromptSession(
-                history=FileHistory(global_config_dir / "interactive_history.txt"),
+                history=TaskHistory(global_config_dir / "interactive_history.txt"),
                 multiline=self.multiline,
                 completer=SlashCompleter(),
                 complete_while_typing=True,

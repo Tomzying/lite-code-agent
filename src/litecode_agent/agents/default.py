@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from litecode_agent import Environment, Model, __version__, global_config_dir
 from litecode_agent.agents.execution_failures import BLOCKING_CATEGORIES, ExecutionFailures, denoise_failures
+from litecode_agent.environments.local import LocalEnvironment
 from litecode_agent.exceptions import (
     ContextBudgetExceeded,
     ExecutionBlocked,
@@ -356,7 +357,13 @@ class DefaultAgent:
                     "extra": {"exit_status": "LimitsExceeded", "submission": ""},
                 }
             )
-        if 0 < self.config.wall_time_limit_seconds <= int(self.task_elapsed):
+        self.check_deadline()
+
+    def deadline_expired(self) -> bool:
+        return 0 < self.config.wall_time_limit_seconds <= self.task_elapsed
+
+    def check_deadline(self) -> None:
+        if self.deadline_expired():
             raise TimeExceeded(
                 {
                     "role": "exit",
@@ -630,7 +637,20 @@ class DefaultAgent:
         inside a tool must not be disguised as a failed command.
         """
         try:
-            result = self.tools.execute(call, self.tool_context)
+            if self.deadline_expired():
+                return ToolResult("", False, -1, "Task deadline reached before execution", {"cancelled": True})
+            if self.config.wall_time_limit_seconds and isinstance(self.env, LocalEnvironment):
+                previous = self.env.cancel_requested
+                self.env.cancel_requested = lambda: self.deadline_expired() or bool(previous and previous())
+                try:
+                    result = self.tools.execute(call, self.tool_context)
+                finally:
+                    self.env.cancel_requested = previous
+                if result.metadata.get("cancelled") and self.deadline_expired():
+                    result.error = "Task deadline reached during execution"
+                    result.metadata["timed_out"] = True
+            else:
+                result = self.tools.execute(call, self.tool_context)
             event = self.execution_failures.observe(call.name, call.arguments, result, call.text)
             if event:
                 result.metadata["failure_event"] = event
@@ -740,6 +760,7 @@ class DefaultAgent:
         The observations are added *before* this is raised: an assistant message with tool calls that
         are left unanswered is rejected by the APIs on the next query.
         """
+        self.check_deadline()
         if errors := [result.error for result in results if result.metadata.get("protocol_error")]:
             raise FormatError(self.format_error_message(" ".join(errors)))
         threshold = self.config.execution_failure_stop_threshold

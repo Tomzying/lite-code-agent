@@ -832,7 +832,8 @@ class InteractiveAgent(DefaultAgent):
             return
         call = ToolCall("", "bash", {"command": command})
         self.ui.tool_call(call.name, command)
-        result = self.call_tool(call)
+        with self._tool_activity(call.name):
+            result = self.tools.execute(call, self.tool_context)
         self.ui.tool_result(
             result.metadata
             | {

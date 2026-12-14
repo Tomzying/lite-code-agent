@@ -5,6 +5,7 @@ from threading import Event
 
 import pytest
 
+from litecode_agent.agents.default import DefaultAgent
 from litecode_agent.agents.interactive import InteractiveAgent
 from litecode_agent.environments.local import LocalEnvironment
 from litecode_agent.models.test_models import DeterministicToolcallModel, make_output, make_toolcall_output
@@ -253,3 +254,50 @@ async def test_cancel_manual_shell_returns_to_composer(tmp_path):
             screen.answers.put("/quit")
     screen.executor.shutdown()
     assert screen.result.result() == "n" and not agent.n_calls
+
+
+@pytest.mark.parametrize(("agent_type",), [(DefaultAgent,), (InteractiveAgent,)])  # noqa: PT006
+def test_deadline_stops_batch_before_next_tool(tmp_path, agent_type):
+    calls = [
+        {"name": "bash", "tool_call_id": str(i), "arguments": {"command": command}}
+        for i, command in enumerate(["printf start; sleep 1.3", "touch late"])
+    ]
+    batch = make_toolcall_output(
+        "batch",
+        [
+            {
+                "id": c["tool_call_id"],
+                "type": "function",
+                "function": {"name": "bash", "arguments": json.dumps(c["arguments"])},
+            }
+            for c in calls
+        ],
+        calls,
+    )
+    agent = agent_type(
+        DeterministicToolcallModel(outputs=[batch]),
+        LocalEnvironment(cwd=str(tmp_path)),
+        system_template="system",
+        instance_template="{{task}}",
+        wall_time_limit_seconds=1,
+        step_limit=1,
+    )
+    assert agent.run("task")["exit_status"] == "TimeExceeded"
+    results = [m["extra"] for m in agent.messages if m.get("role") == "tool"]
+    assert len(results) == 2 and "start" in results[0]["raw_output"]
+    assert results[1]["cancelled"] and not (tmp_path / "late").exists()
+
+
+def test_failed_direct_shell_is_private(tmp_path):
+    agent = InteractiveAgent(
+        DeterministicToolcallModel(outputs=[]),
+        LocalEnvironment(cwd=str(tmp_path)),
+        system_template="system",
+        instance_template="{{task}}",
+        memory={"enabled": True},
+    )
+    agent.messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "task"}]
+    agent._run_shell_command("printf canary-private; exit 1")
+    assert "canary-private" not in json.dumps(agent.serialize()) and "canary-private" not in str(
+        agent.context_messages()
+    )
