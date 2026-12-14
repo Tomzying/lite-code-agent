@@ -1,5 +1,6 @@
 """Host-side logs independent of the command execution environment."""
 
+import os
 import re
 import shutil
 from pathlib import Path
@@ -18,6 +19,12 @@ class OutputStore:
         output_id = uuid4().hex
         (self.root / f"{output_id}.log").write_text(output, encoding="utf-8")
         return output_id
+
+    def available(self, output_id: str) -> bool:
+        if not isinstance(output_id, str) or not re.fullmatch(r"[0-9a-f]{32}", output_id):
+            return False
+        path = self.root / f"{output_id}.log"
+        return not path.is_symlink() and path.is_file() and os.access(path, os.R_OK)
 
     def path(self, output_id: str) -> Path:
         if not re.fullmatch(r"[0-9a-f]{32}", output_id):

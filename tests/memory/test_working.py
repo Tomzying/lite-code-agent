@@ -224,7 +224,7 @@ def test_agent_prunes_old_output_only_when_read_output_is_available(tool, enable
         tools=get_tools([{"type": tool}]),
     )
     old = tool_message("old", "useful tail")
-    old["extra"]["output_id"] = "log-1"
+    old["extra"]["output_id"] = output_id = agent.output_store.save("useful tail")
     agent.messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "task"},
@@ -234,7 +234,9 @@ def test_agent_prunes_old_output_only_when_read_output_is_available(tool, enable
     ]
     content = agent.context_messages()[4]["content"]
     if enabled:
-        assert "read_output" in content and "log-1" in content
+        assert "read_output" in content and output_id in content
+        agent.output_store.path(output_id).unlink()
+        assert agent.context_messages()[4]["content"] == "useful tail"
     else:
         assert content == "useful tail"
     assert old["content"] == "useful tail"

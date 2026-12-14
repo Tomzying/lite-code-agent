@@ -43,6 +43,10 @@ class WorkingMemory:
 
     def observe_tool(self, name: str, arguments: dict[str, Any], result: Any) -> None:
         metadata = result.metadata
+        if metadata.get("cancelled"):
+            return
+        if isinstance(changes := metadata.get("changed_files"), list):
+            self.update({"add_changes": [f"Modified {path}" for path in changes]})
         if name == "search_code" and result.success:
             self.update(
                 {
@@ -61,8 +65,6 @@ class WorkingMemory:
                     ]
                 }
             )
-        elif name in {"apply_patch", "apply_unified_diff"} and metadata.get("changed_files"):
-            self.update({"add_changes": [f"Modified {path}" for path in metadata.get("changed_files", [])]})
         elif name == "run_test" and metadata.get("failure_event", {}).get("category") not in (
             "permission_denied",
             "missing_dependency",
@@ -115,6 +117,7 @@ class WorkingMemory:
         input_budget: int | None = None,
         compact_threshold: int | None = None,
         can_read_output: bool = False,
+        log_available: Callable[[str], bool] | None = None,
     ) -> list[dict]:
         context = copy.deepcopy(messages)
         if not self.config.enabled:
@@ -131,7 +134,12 @@ class WorkingMemory:
         for turn in turns[:-1] if can_read_output else []:
             for message in turn:
                 extra = message.get("extra", {})
-                if extra.get("output_id") and "raw_output" in extra and not extra.get("failure_event"):
+                if (
+                    extra.get("output_id")
+                    and "raw_output" in extra
+                    and not extra.get("failure_event")
+                    and (log_available is None or log_available(extra["output_id"]))
+                ):
                     key = "output" if message.get("type") == "function_call_output" else "content"
                     message[key] = (
                         f"Previous tool result: returncode={extra.get('returncode')}; output_id={extra['output_id']}. Use read_output for details."

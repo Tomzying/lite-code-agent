@@ -127,3 +127,30 @@ def test_timeout_keeps_partial_log_and_exit_status(tmp_path):
     assert not result.success and result.returncode == -1
     assert result.metadata["exception_type"] == "TimeoutExpired"
     assert "x" * 20000 in a.output_store.path(result.metadata["output_id"]).read_text()
+
+
+def test_search_limit_distinguishes_unavailable_matches_from_saved_text(tmp_path):
+    a = agent(tmp_path)
+    (tmp_path / "sample.py").write_text("needle\n" * 40)
+    result = a.call_tool(ToolCall("a", "search_code", {"query": "needle", "path": "sample.py", "max_results": 2}))
+    assert result.metadata["matches"] == 40 and result.metadata["result_limit_reached"]
+    assert "output_id" not in result.metadata and "narrow" in result.output.lower()
+    (tmp_path / "sample.py").write_text(("needle" + "a" * 12000 + "\n") * 3)
+    result = a.call_tool(ToolCall("b", "search_code", {"query": "needle", "path": "sample.py", "max_results": 2}))
+    saved = a.output_store.path(result.metadata["output_id"]).read_text()
+    assert saved.count("needle") == 2 and "__LITECODE_MATCH_COUNT__" not in saved and "narrow" in result.output.lower()
+
+
+def test_memory_tracks_edits_and_skips_cancelled_tests(tmp_path):
+    a = agent(tmp_path)
+    for name, args in [
+        ("write_file", {"content": "one"}),
+        ("edit_file", {"edits": [{"old_text": "one", "new_text": "two"}]}),
+    ]:
+        a.memory.reset()
+        assert a.call_tool(ToolCall("a", name, {"path": "demo.py", **args})).success
+        assert a.memory.state.changes == ["Modified demo.py"]
+    a.env.cancel_requested = lambda: True
+    for name, args in [("bash", {"command": "false"}), ("run_test", {"runner": "pytest"})]:
+        assert a.call_tool(ToolCall("b", name, args)).metadata["cancelled"]
+    assert not a.memory.state.failures and not a.memory.state.tests

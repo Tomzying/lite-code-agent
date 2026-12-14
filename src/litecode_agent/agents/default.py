@@ -507,6 +507,7 @@ class DefaultAgent:
                 "input_budget": self.input_budget(),
                 "compact_threshold": self.compaction_threshold(),
                 "can_read_output": self.can_read_output,
+                "log_available": self.output_store.available,
             }
         return self.memory.build_context(
             denoise_failures(self.messages, self.execution_failures.records),
@@ -683,11 +684,13 @@ class DefaultAgent:
             return result
         raw = result.raw_output if result.raw_output is not None else result.output
         limit = min(8000, max(500, self.config.memory.max_tool_output_chars - 2000))
-        needs_log = len(raw) > limit or result.metadata.get("truncated", False)
+        limited = result.metadata.get("result_limit_reached")
+        needs_log = len(raw) > limit or result.metadata.get("text_truncated", result.metadata.get("truncated", False))
         if needs_log:
             try:
                 output_id = self.output_store.save(raw)
-                note = f"\nFull captured output: {output_id}. " + (
+                label = "Captured matches only" if limited else "Full captured output"
+                note = f"\n{label}: {output_id}. " + (
                     "Use read_output(output_id=..., start_line=..., max_lines=...)."
                     if self.can_read_output
                     else "Narrow the next request to retrieve the relevant output."
@@ -707,6 +710,8 @@ class DefaultAgent:
                 result.output, _ = truncate_output(result.output, budget)
             result.output += note
             result.metadata["truncated"] = True
+        if limited:
+            result.output += f"\nShowing the first {result.metadata['max_results']} matches. Narrow the search to retrieve others."
         result.metadata["output_processed"] = True
         result.raw_output = None
         return result

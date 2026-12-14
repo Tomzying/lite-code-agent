@@ -61,10 +61,13 @@ class SearchCodeTool:
         total = int(match.group(1)) if match else 0
         raw = result.output[: match.start()] if match else result.output
         raw = raw.rstrip("\n")
+        result.raw_output = raw
         bounded, truncation = truncate_output(raw, self.config.max_chars)
         result.output = bounded
         result.metadata |= truncation | {
             "matches": total,
+            "result_limit_reached": total > arguments.max_results,
+            "text_truncated": truncation["truncated"],
             "max_results": arguments.max_results,
             "path": arguments.path,
         }
