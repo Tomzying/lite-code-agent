@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -13,7 +14,7 @@ from litecode_agent.exceptions import FormatError, OutputTruncated, TimeExceeded
 from litecode_agent.models import GLOBAL_MODEL_STATS, get_model
 from litecode_agent.models.openai_response_model import OpenAIResponseModel, ResponseFailure
 from litecode_agent.run.benchmarks.harness_worker import litecode_usage
-from litecode_agent.tools import ToolRegistry
+from litecode_agent.tools import ToolCall, ToolRegistry, get_tools
 
 
 @pytest.fixture
@@ -413,3 +414,31 @@ def test_old_session_recalculates_model_capacity_instead_of_cached_64k(sdk_serve
     limited.restore_session(session.data)
     assert limited.budget_config().max_tokens == 1050000 and limited.input_budget() == 922000
     assert "max_tokens" not in limited.serialize()["info"]["config"]["agent"]["memory"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Seatbelt backend")
+@pytest.mark.parametrize(("workers", "quota"), [(1, 7), (3, 7)])
+def test_read_only_exploration_shares_budget_without_history_or_tools(sdk_server, tmp_path, workers, quota):
+    base, calls = sdk_server
+    (tmp_path / "example.py").write_text("print(42)\n")
+    parent = DefaultAgent(
+        sdk_model(base, "tool"),
+        SandboxEnvironment(cwd=str(tmp_path)),
+        system_template="parent",
+        instance_template="{{task}}",
+        step_limit=quota,
+        cost_limit=0,
+        tools=get_tools([{"type": "explore_codebase", "max_workers": workers}]),
+    )
+    parent.messages = [{"role": "user", "content": "private parent history"}]
+    call = ToolCall("batch", "explore_codebase", {"tasks": ["alpha", "beta", "gamma"]})
+    result = parent.call_tool(call)
+    assert result.success and len(calls) == parent.n_calls == 6
+    assert len(parent.messages) == 1 and parent.model.request_events == []
+    assert [item["status"] for item in json.loads(result.output)] == ["Answered"] * 3
+    assert all({tool["name"] for tool in body["tools"]} == {"search_code", "read_file"} for body, _ in calls)
+    assert "private parent history" not in json.dumps(calls)
+    traces = [json.loads((parent.output_store.root / r["trace"]).read_text()) for r in result.metadata["children"]]
+    assert [t["messages"][1]["extra"]["user_task"] for t in traces] == call.arguments["tasks"]
+    assert all(t["info"]["config"]["environment"]["read_only"] for t in traces)
+    assert not parent.call_tool(call).success and len(calls) == 6

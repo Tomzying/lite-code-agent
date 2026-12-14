@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from litecode_agent.agents.subagent import finding
 from litecode_agent.environments.sandbox import SandboxEnvironment
 
 pytestmark = pytest.mark.skipif(platform.system() != "Darwin", reason="macOS Seatbelt backend")
@@ -158,3 +159,25 @@ def test_script_directory_idiom_keeps_heredoc_in_workspace(sandbox, tmp_path):
     outside.write_text("unchanged")
     assert sandbox.execute({"command": f"echo changed > {shlex.quote(str(outside))}"})["returncode"] != 0
     assert outside.read_text() == "unchanged"
+
+
+def test_read_only_workspace_and_verified_exploration_evidence(tmp_path):
+    (tmp_path / "sample.py").write_text("pass\n")
+    env = SandboxEnvironment(cwd=str(tmp_path), read_only=True)
+    assert env.execute({"command": "echo changed > sample.py"})["returncode"] != 0
+    assert env.execute({"command": "touch other.py"})["returncode"] != 0
+    assert env.execute({"command": 'touch "$TMPDIR/scratch"'})["returncode"] == 0
+    assert (tmp_path / "sample.py").read_text() == "pass\n"
+    report = finding("Answered", "sample.py:1 sample.py:2 ../outside.py:1 missing.py:8", env)
+    assert [ref.model_dump() for ref in report.evidence] == [{"path": "sample.py", "line": 1}]
+
+
+def test_cancel_sandbox_process_group_preserves_partial_output_and_releases_workspace(sandbox):
+    marker = sandbox.workspace / "started"
+    sandbox.cancel_requested = marker.exists
+    result = sandbox.execute({"command": "printf before; touch started; (sleep 0.5; touch orphan) & wait"})
+    assert result["extra"]["cancelled"] and result["extra"]["sandbox"] == "seatbelt"
+    assert result["output"] == "before" and result["returncode"] == -1
+    assert sandbox.execute({"command": "touch unexpected"})["extra"]["cancelled"]
+    sandbox.cancel_requested = None
+    assert sandbox.execute({"command": "sleep 0.6; test ! -f orphan && test ! -f unexpected"})["returncode"] == 0

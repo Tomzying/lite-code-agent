@@ -445,7 +445,7 @@ class DefaultAgent:
 
         An empty workspace means "wherever the environment runs by default".
         """
-        return ToolContext(environment=self.env, workspace="", memory=self.memory, output_store=self.output_store)
+        return ToolContext(environment=self.env, memory=self.memory, output_store=self.output_store, parent=self)
 
     def request_estimate(self, messages: list[dict], tools) -> dict:
         if callable(getattr(type(self.model), "request_budget", None)):

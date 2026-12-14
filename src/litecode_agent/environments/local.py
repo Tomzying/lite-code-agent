@@ -2,6 +2,8 @@ import os
 import platform
 import signal
 import subprocess
+import time
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel
@@ -20,14 +22,16 @@ class LocalEnvironment:
     def __init__(self, *, config_class: type = LocalEnvironmentConfig, **kwargs):
         """This class executes bash commands directly on the local machine."""
         self.config = config_class(**kwargs)
+        self.cancel_requested: Callable[[], bool] | None = None
 
     def execute(self, action: dict, cwd: str = "", *, timeout: int | None = None) -> dict[str, Any]:
         """Execute a command in the local environment and return the result as a dict."""
         command = action.get("command", "")
         cwd = cwd or self.config.cwd or os.getcwd()
         try:
-            result = _run(command, cwd, os.environ | self.config.env, timeout or self.config.timeout)
-            output = {"output": result.stdout, "returncode": result.returncode, "exception_info": ""}
+            output = _run(
+                command, cwd, os.environ | self.config.env, timeout or self.config.timeout, self.cancel_requested
+            )
         except Exception as e:
             raw_output = getattr(e, "output", None)
             raw_output = (
@@ -69,8 +73,14 @@ class LocalEnvironment:
         }
 
 
-def _run(command: str, cwd: str, env: dict[str, str], timeout: int) -> subprocess.CompletedProcess[str]:
-    """Like subprocess.run, but kills the whole process group on timeout so no children are orphaned."""
+def _run(command: str, cwd: str, env: dict[str, str], timeout: int, cancel: Callable[[], bool] | None = None) -> dict:
+    """Keep draining stdout while checking cancellation and the original deadline."""
+
+    def cancelled(output: str) -> dict:
+        return {"output": output, "returncode": -1, "exception_info": "Cancelled by user", "extra": {"cancelled": True}}
+
+    if cancel and cancel():
+        return cancelled("")
     process = subprocess.Popen(
         command,
         shell=True,
@@ -83,10 +93,18 @@ def _run(command: str, cwd: str, env: dict[str, str], timeout: int) -> subproces
         stderr=subprocess.STDOUT,
         start_new_session=os.name == "posix",
     )
-    try:
-        stdout, _ = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL) if os.name == "posix" else process.kill()
-        stdout, _ = process.communicate()
-        raise subprocess.TimeoutExpired(command, timeout, output=stdout)
-    return subprocess.CompletedProcess(command, process.returncode, stdout=stdout)
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = max(0, deadline - time.monotonic())
+        try:
+            stdout, _ = process.communicate(timeout=min(0.1, remaining) if cancel else remaining)
+            return {"output": stdout, "returncode": process.returncode, "exception_info": ""}
+        except subprocess.TimeoutExpired:
+            stopping = cancel and cancel()
+            if not stopping and time.monotonic() < deadline:
+                continue
+            os.killpg(process.pid, signal.SIGKILL) if os.name == "posix" else process.kill()
+            stdout, _ = process.communicate()
+            if stopping:
+                return cancelled(stdout)
+            raise subprocess.TimeoutExpired(command, timeout, output=stdout)

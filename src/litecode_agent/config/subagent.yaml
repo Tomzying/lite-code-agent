@@ -1,0 +1,11 @@
+# Optional overlay: litecode -c litecode.yaml -c subagent.yaml
+tools:
+  - type: search_code
+  - type: read_file
+  - type: edit_file
+  - type: write_file
+  - type: bash
+  - type: explore_codebase
+    max_workers: 3
+    step_limit: 5
+    timeout: 90

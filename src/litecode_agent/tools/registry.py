@@ -10,6 +10,7 @@ from pydantic import BaseModel, ValidationError
 from litecode_agent.tools.types import Tool, ToolArgumentError, ToolCall, ToolContext, ToolResult, UnknownToolError
 
 _TOOL_MAPPING = {
+    "explore_codebase": "litecode_agent.tools.explore_codebase.ExploreCodebaseTool",
     "search_code": "litecode_agent.tools.search_code.SearchCodeTool",
     "read_file": "litecode_agent.tools.read_file.ReadFileTool",
     "edit_file": "litecode_agent.tools.edit_file.EditFileTool",

@@ -22,6 +22,7 @@ class SandboxEnvironmentConfig(LocalEnvironmentConfig):
     read_paths: list[str] = Field(default_factory=list, description="Explicit additional readable paths")
     write_paths: list[str] = Field(default_factory=list, description="Explicit additional writable paths")
     network_access: bool = False
+    read_only: bool = False
 
 
 class SandboxEnvironment(LocalEnvironment):
@@ -67,6 +68,8 @@ class SandboxEnvironment(LocalEnvironment):
             self.temp,
             *[(self.workspace / p).resolve() for p in self.config.write_paths],
         ]
+        if self.config.read_only:
+            self.write_roots = [self.temp]
         self.profile_path.write_text(self.profile(), encoding="utf-8")
         probe = self.execute({"command": "printf litecode-sandbox-ready"})
         if probe["returncode"] != 0 or probe.get("exception_info"):
@@ -153,7 +156,7 @@ class SandboxEnvironment(LocalEnvironment):
 
     def execute(self, action: dict, cwd: str = "", *, timeout: int | None = None) -> dict:
         target = Path(cwd or self.config.cwd).resolve()
-        if not any(target == root or root in target.parents for root in self.write_roots):
+        if not any(target == root or root in target.parents for root in [self.workspace, *self.write_roots]):
             return {
                 "output": "Working directory is outside sandbox writable roots",
                 "returncode": 1,
@@ -172,8 +175,7 @@ class SandboxEnvironment(LocalEnvironment):
             ]
         )
         try:
-            result = _run(command, str(target), self.command_env(), timeout or self.config.timeout)
-            output = {"output": result.stdout, "returncode": result.returncode, "exception_info": ""}
+            output = _run(command, str(target), self.command_env(), timeout or self.config.timeout, self.cancel_requested)
         except subprocess.TimeoutExpired as error:
             raw = error.output or ""
             output = {
@@ -183,7 +185,8 @@ class SandboxEnvironment(LocalEnvironment):
                 "extra": {"exception_type": "TimeoutExpired"},
             }
         output.setdefault("extra", {})["sandbox"] = "seatbelt"
-        self._check_finished(output)
+        if not self.config.read_only:
+            self._check_finished(output)
         return output
 
     def get_template_vars(self, **kwargs) -> dict:

@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict
 from litecode_agent.protocols import Environment
 
 if TYPE_CHECKING:
+    from litecode_agent.agents.default import DefaultAgent
     from litecode_agent.memory import Memory
     from litecode_agent.tools.output_store import OutputStore
 
@@ -83,6 +84,7 @@ class ToolContext:
     workspace: str | Path = ""
     memory: "Memory | None" = None
     output_store: "OutputStore | None" = None
+    parent: "DefaultAgent | None" = None
 
 
 @dataclass
