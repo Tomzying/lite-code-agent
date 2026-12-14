@@ -62,7 +62,11 @@ class ExecutionFailures:
         return "unknown", text[:300] or f"Exit code {result.returncode}"
 
     def observe(self, name: str, arguments: dict, result, summary: str) -> dict | None:
-        if name in ("read_output", "update_memory") or result.metadata.get("protocol_error"):
+        if (
+            name in ("read_output", "update_memory")
+            or result.metadata.get("protocol_error")
+            or result.metadata.get("cancelled")
+        ):
             return None
         operation = self.operation(name, arguments)
         self.sequence += 1

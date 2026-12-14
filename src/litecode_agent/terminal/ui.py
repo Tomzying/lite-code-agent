@@ -158,7 +158,7 @@ class TerminalUI:
             "Enter send   Ctrl+J or Esc+Enter newline   Ctrl+V paste text/image   Esc Esc pause\n"
             + (
                 "Ctrl+C copy / clear draft / stop task · Ctrl+D on empty input exits · Ctrl+Q quit\n"
-                "Shift+Enter newline · Ctrl+Z undo · /retry after a request failure"
+                "@path Tab complete local paths · Shift+Enter newline · Ctrl+Z undo · /retry after a request failure"
                 if self.fullscreen
                 else "After completion: enter a new task, or empty Enter to finish."
             ),

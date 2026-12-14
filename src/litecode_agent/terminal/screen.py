@@ -1,5 +1,7 @@
 """Full-screen shell around the existing synchronous agent."""
 
+import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -215,6 +217,7 @@ class ConversationScreen(App):
     #command-menu { height: auto; max-height: 12; padding: 1 2; margin-bottom: 1; }
     #prompt { width: 2; height: 1; color: $lc-accent; }
     #input, #input:focus { height: 1fr; width: 1fr; border: none; padding: 0; }
+    #live { height: auto; max-height: 4; color: $lc-text; }
     #activity { height: 1; margin-top: 1; padding: 0; color: $lc-muted; text-style: bold; }
     #environment { height: 1; padding: 0; color: $lc-text; }
     #status { height: auto; max-height: 2; padding: 0; color: $lc-muted; }
@@ -241,6 +244,10 @@ class ConversationScreen(App):
         self.history = list(reversed(list(self.history_file.load_history_strings()))) if self.history_file else []
         self.history_index = len(self.history)
         self.draft = ""
+        self.workspace: Path | None = None
+        self.direct_command = False
+        self.live_output: Callable[[], str] | None = None
+        self.last_preview = ("", 0)
         self.activity = "Preparing…"
         self.activity_started = monotonic()
         self.executor = ThreadPoolExecutor(max_workers=1)
@@ -271,6 +278,7 @@ class ConversationScreen(App):
     def compose(self) -> ComposeResult:
         with HistoryView(id="history"):
             yield SelectableHistory(id="conversation", wrap=True, min_width=1)
+            yield Static(id="live", markup=False)
             yield Static(id="activity", markup=False)
         yield Static(id="command-menu", markup=False)
         with Horizontal(id="composer"):
@@ -282,6 +290,7 @@ class ConversationScreen(App):
     def on_mount(self) -> None:
         self.theme = "textual-dark"
         self.query_one("#command-menu").display = False
+        self.query_one("#live").display = False
         self.set_interval(0.1, self.refresh_status)
         self.result = self.executor.submit(self.run_session)
 
@@ -294,7 +303,7 @@ class ConversationScreen(App):
             self.call_from_thread(self.exit)
 
     def request_input(self, *args, **kwargs) -> str:
-        if (kwargs.get("input_kind") == "stopped") and not self.quitting:
+        if (kwargs.get("input_kind") == "stopped" or self.direct_command) and not self.quitting:
             self.interrupted.clear()
             self.pause_requested.clear()
         if self.interrupted.is_set():
@@ -310,6 +319,7 @@ class ConversationScreen(App):
     def enable_input(
         self, input_kind: str = "task", choices: list[str] | None = None, selected: str | None = None
     ) -> None:
+        self.direct_command = False
         self.last_escape = 0.0
         self.escape_newline = False
         self.input_mode = "auto"
@@ -376,6 +386,7 @@ class ConversationScreen(App):
             self.write_log(Text(""))
             for part in message_parts("user", text, self.message_width, markdown=False):
                 self.write_log(part)
+        self.direct_command = shell_input or text.strip().split(" ", 1)[0] == "/diff"
         self._finish_input(text)
 
     def _finish_input(self, answer: str) -> None:
@@ -400,7 +411,7 @@ class ConversationScreen(App):
             "recovery": "/retry · /model · /quit",
             "stopped": "New task · /quit to exit",
         }
-        default = "Task · / commands · ! shell"
+        default = "Task · / commands · ! shell" + (" · @path Tab" if self.workspace else "")
         self.query_one(TaskInput).placeholder = (
             "Shell command" if self.input_mode == "human" else hints.get(self.input_kind, default)
         )
@@ -486,6 +497,41 @@ class ConversationScreen(App):
             editor = self.query_one(TaskInput)
             editor.load_text(self.command_matches[self.command_index].name)
             editor.move_cursor(editor.document.end)
+        elif self.workspace and not self.model_choices and self.input_mode == "auto":
+            editor = self.query_one(TaskInput)
+            row, col = editor.cursor_location
+            line = editor.document.get_line(row)
+            match = re.search(r"(?:^|\s)@([^\s]*)$", line[:col])
+            if match and (not line[col:] or line[col].isspace()) and not editor.selected_text:
+                self.complete_path(editor, match[1])
+
+    def complete_path(self, editor: TaskInput, prefix: str) -> None:
+        directory = self.workspace
+        if directory is None or prefix.startswith("/") or "\x00" in prefix:
+            return
+        *parts, fragment = prefix.split("/")
+        _, dirs, files = next(os.walk(directory), (None, [], []))
+        for part in parts:
+            if part.startswith(".") or part not in dirs or (directory / part).is_symlink():
+                return
+            directory /= part
+            _, dirs, files = next(os.walk(directory), (None, [], []))
+        matches = [
+            name + suffix
+            for names, suffix in ((dirs, "/"), (files, ""))
+            for name in names
+            if name.startswith(fragment)
+            and not name.startswith(".")
+            and name.isprintable()
+            and not (directory / name).is_symlink()
+        ]
+        if not matches:
+            self.notify("No matching workspace paths")
+        elif suffix := os.path.commonprefix(matches)[len(fragment) :]:
+            editor.insert(suffix)
+        elif len(matches) > 1:
+            self.notify("  ".join(sorted(matches)[:6]), title=f"{len(matches)} matches")
+
     def on_text_selected(self) -> None:
         if self.query_one(SelectableHistory).text_selection is not None:
             self.action_copy_selection()
@@ -593,6 +639,19 @@ class ConversationScreen(App):
         self.refresh_status()
 
     def refresh_status(self) -> None:
+        preview = self.live_output() if self.live_output and not self.waiting else ""
+        if self.last_preview != (preview, self.message_width):
+            self.last_preview = (preview, self.message_width)
+            live = self.query_one("#live", Static)
+            live.display = bool(preview)
+            text = Text(preview)
+            if self.activity.startswith("Running explore_codebase"):
+                text.no_wrap = True
+                text.overflow = "ellipsis"
+            else:
+                text = Text("\n").join(text.wrap(self.console, max(1, self.message_width - 1))[-4:])
+            live.update(text)
+            self.schedule_follow()
         indicator = self.query_one("#activity", Static)
         visible = not self.waiting or self.input_kind == "pause"
         if indicator.display != visible:

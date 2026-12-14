@@ -3,7 +3,8 @@
 import re
 import sys
 import time
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +16,7 @@ import requests
 from litecode_agent import global_config_dir
 from litecode_agent.agents.default import AgentConfig, DefaultAgent
 from litecode_agent.agents.utils.prompt_user import _multiline_prompt, select_option
+from litecode_agent.environments.local import LocalEnvironment
 from litecode_agent.exceptions import (
     ContextBudgetExceeded,
     FormatError,
@@ -27,7 +29,7 @@ from litecode_agent.exceptions import (
 from litecode_agent.models import get_model
 from litecode_agent.models.catalog import available_models
 from litecode_agent.models.errors import ProviderContextError
-from litecode_agent.models.openai_response_model import ResponseFailure
+from litecode_agent.models.openai_response_model import OpenAIResponseModel, ResponseFailure
 from litecode_agent.models.utils.content_string import get_content_string, message_role
 from litecode_agent.protocols import ModelRuntimeControl, PortableHistoryModel
 from litecode_agent.session import SessionError, list_sessions, load_session
@@ -36,6 +38,7 @@ from litecode_agent.terminal.commands import PAUSE_INPUT, is_path_input
 from litecode_agent.terminal.theme import WARNING_COLOR
 from litecode_agent.terminal.ui import format_cost, format_duration, model_label
 from litecode_agent.tools import ToolCall, ToolRegistry, ToolResult
+from litecode_agent.tools.git_diff import GitDiffArguments, GitDiffTool
 
 REQUEST_ERRORS = (openai.APIError, requests.RequestException, TimeoutError, ResponseFailure)
 
@@ -73,6 +76,8 @@ class InteractiveAgent(DefaultAgent):
         self.session_info = {}
         self.model_changes = []
         self._show_resume_task = True
+        self.exploration_progress: list[tuple[str, str, float, int]] = []
+        self.preview = ""
         self._completion = None
 
     def run(self, task: str = "", *, show_task: bool = True, **kwargs) -> dict:
@@ -116,8 +121,21 @@ class InteractiveAgent(DefaultAgent):
         with self.ui.activity("Compacting…"):
             return super().summarize_history(previous, messages)
 
+    @contextmanager
+    def _tool_activity(self, name: str) -> Iterator[None]:
+        with self.ui.activity(f"Running {name}…"):
+            if not isinstance(self.env, LocalEnvironment) or name not in {"bash", "run_test", "git_diff"}:
+                yield
+                return
+            previous = self.env.cancel_requested
+            self.env.cancel_requested = self.stop_requested
+            try:
+                yield
+            finally:
+                self.env.cancel_requested = previous
+
     def call_tool(self, call: ToolCall) -> ToolResult:
-        with self.ui.activity(f"Running {call.name}…"):
+        with self._tool_activity(call.name):
             return super().call_tool(call)
 
     def generate_session_title(self, task: str) -> None:
@@ -310,12 +328,28 @@ class InteractiveAgent(DefaultAgent):
                 self._prompt_and_handle_slash_commands("", input_kind="recovery")
                 self._check_request_interruption()
 
+    def _preview_text(self, delta: str) -> None:
+        self.preview = (self.preview + delta)[-1500:] if delta else ""
+
+    def live_output(self) -> str:
+        children = self.exploration_progress.copy()
+        if not children:
+            return self.preview
+        rows = []
+        for i, (task, state, stamp, calls) in enumerate(children, 1):
+            seconds = time.monotonic() - stamp if state == "Running" else stamp
+            rows.append(f"{i} · {state} · {calls} calls · {format_duration(seconds)} · {task}")
+        return "\n".join(rows)
+
     def _query_once(self) -> dict:
         if isinstance(self.model, ModelRuntimeControl):
             self.model.set_interrupt_check(self._check_request_interruption)
             abort = getattr(self.model, "abort_exceptions", None)
             if self.ui.fullscreen and abort is not None and ProviderContextError not in abort:
                 self.model.abort_exceptions = [*abort, ProviderContextError]
+        streaming = self.ui.fullscreen and isinstance(self.model, OpenAIResponseModel)
+        if streaming:
+            self.model.text_preview = self._preview_text
         compactions = self.memory.compactions
         try:
             try:
@@ -325,6 +359,9 @@ class InteractiveAgent(DefaultAgent):
                 with status:
                     return super().query()
             finally:
+                if streaming:
+                    self.model.text_preview = None
+                    self.preview = ""
                 if self.memory.compactions > compactions:
                     self.ui.compaction(self.memory.omitted_messages, self.config.memory.keep_recent_turns)
         except TimeExceeded:
@@ -560,6 +597,17 @@ class InteractiveAgent(DefaultAgent):
         argument = argument.strip()
         if command == "/usage":
             self._show_usage()
+            return ""
+        if command == "/diff":
+            if argument not in {"", "--staged"}:
+                self.ui.notice("Usage", "/diff [--staged]")
+            elif "git_diff" not in self.tools and "bash" not in self.tools:
+                self.ui.notice("Diff unavailable", "Enable git_diff or bash to inspect workspace changes.")
+            else:
+                with self._tool_activity("git_diff"):
+                    result = GitDiffTool().run(GitDiffArguments(staged=bool(argument)), self.tool_context)
+                label = "staged" if argument else "unstaged"
+                self.ui.notice(f"Workspace diff · {label}", result.error or result.output[:10000])
             return ""
         if command == "/status":
             self._show_status()

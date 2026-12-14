@@ -1,6 +1,7 @@
 """Official OpenAI SDK adapter with independent, replaceable authentication."""
 
 import time
+from collections.abc import Callable
 from urllib.parse import urlsplit
 
 import openai
@@ -50,6 +51,7 @@ class OpenAIResponseModel(ResponsesFormat, ModelRuntime):
         if self.config.api_key_env and self.config.auth.type == "api_key":
             self.config.auth.api_key_env = self.config.api_key_env
         self.credentials = credential_provider(self.config.auth)
+        self.text_preview: Callable[[str], None] | None = None
 
     @property
     def cost_known(self) -> bool:
@@ -60,6 +62,9 @@ class OpenAIResponseModel(ResponsesFormat, ModelRuntime):
         return {"base_url": base_url, "auth": auth.model_dump(), "model_kwargs": model_kwargs}
 
     def _query(self, messages: list[dict], *, tools=None, **kwargs):
+        preview = self.text_preview if getattr(self, "_request_purpose", "task") == "task" else None
+        if preview:
+            preview("")
         options = self.request_options(kwargs)
         options.pop("num_retries", None)
         options.pop("drop_params", None)
@@ -86,6 +91,8 @@ class OpenAIResponseModel(ResponsesFormat, ModelRuntime):
                         self.interrupt_check()
                     if time.monotonic() >= deadline:
                         raise ResponseFailure("Responses stream exceeded the request deadline")
+                    if event.type == "response.output_text.delta" and preview:
+                        preview(event.delta)
                     if event.type == "response.output_item.done":
                         completed_items[event.output_index] = event.item
                     if event.type in {"response.completed", "response.incomplete"}:

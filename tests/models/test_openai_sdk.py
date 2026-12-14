@@ -7,7 +7,7 @@ from threading import Thread
 
 import openai
 import pytest
-from textual.widgets import RichLog
+from textual.widgets import RichLog, Static
 
 from litecode_agent.agents.default import DefaultAgent
 from litecode_agent.agents.interactive import InteractiveAgent
@@ -53,6 +53,8 @@ def sdk_server():
                 return
             output = [{"type": "message", "id": "msg_one", "role": "assistant", "status": "completed", "phase": "final_answer",
                        "content": [{"type": "output_text", "text": "done", "annotations": []}]}]
+            if body["model"] == "explorer" and "alpha" in json.dumps(body["input"]):
+                time.sleep(0.8)
             if body["model"] in {"tool", "compact-tool", "failed-tool", "filtered-tool"} and not any(item.get("type") == "function_call_output" for item in body["input"]):
                 output = [{"type": "function_call", "id": "fc_one", "call_id": "call_one", "name": "read_file",
                            "arguments": '{"path":"example.py"}', "status": "completed"}]
@@ -77,6 +79,20 @@ def sdk_server():
             if not streaming:
                 self.wfile.write(json.dumps(response).encode())
                 return
+            if body["model"] == "preview":
+                for index, delta in enumerate(["Live ", "中文"]):
+                    event = {
+                        "type": "response.output_text.delta",
+                        "delta": delta,
+                        "sequence_number": index,
+                        "item_id": "msg_one",
+                        "output_index": 0,
+                        "content_index": 0,
+                        "logprobs": [],
+                    }
+                    self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
+                self.wfile.flush()
+                time.sleep(0.6)
             if body["model"].startswith("compact"):
                 for index in reversed(range(len(output))):
                     self.wfile.write(("data: " + json.dumps({"type": "response.output_item.done", "output_index": index,
@@ -493,3 +509,58 @@ async def test_fullscreen_request_failure_waits_for_explicit_retry(sdk_server, t
             await pilot.pause()
     screen.executor.shutdown()
     assert screen.result.result()["submission"] == "done"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("model_name",), [("preview",), ("explorer",)])  # noqa: PT006
+async def test_live_preview_is_transient_and_explorers_finish_out_of_order(sdk_server, tmp_path, model_name):
+    exploring = model_name == "explorer"
+    if exploring and sys.platform != "darwin":
+        pytest.skip("macOS Seatbelt backend")
+    base, calls = sdk_server
+    agent = InteractiveAgent(
+        sdk_model(base, model_name, model_kwargs={"stream": True}),
+        (SandboxEnvironment if exploring else LocalEnvironment)(cwd=str(tmp_path)),
+        system_template="system",
+        instance_template="{{task}}",
+        cost_limit=0,
+        output_path=tmp_path / "test.json",
+        tools=get_tools([{"type": "explore_codebase"}]),
+    )
+
+    def execute():
+        if exploring:
+            result = agent.call_tool(ToolCall("batch", "explore_codebase", {"tasks": ["alpha", "beta"]}))
+            assert result.success
+            assert [r["trace"].split("/")[-1] for r in result.metadata["children"]] == ["0.traj.json", "1.traj.json"]
+            return screen.request_input()
+        return agent.run("test")
+
+    screen = ConversationScreen(execute, lambda: "offline")
+    screen.live_output = agent.live_output
+    agent.ui.console = screen.output
+    agent.ui.fullscreen = True
+    async with screen.run_test(size=(48, 20)) as pilot:
+        try:
+            live = screen.query_one("#live", Static)
+            for _ in range(120):
+                if live.display and ("Answered" if exploring else "Live 中文") in live.content.plain:
+                    break
+                await pilot.pause(0.02)
+            assert live.display
+            if exploring:
+                assert "1 · Running" in live.content.plain and "2 · Answered" in live.content.plain
+            else:
+                assert "Live 中文" in live.content.plain
+            for _ in range(150):
+                if screen.waiting:
+                    break
+                await pilot.pause(0.02)
+            assert screen.waiting and not live.display and not agent.live_output()
+            assert len(calls) == (2 if exploring else 1)
+            assert "Live 中文" not in "".join(line.text for line in screen.query_one(RichLog).lines)
+        finally:
+            screen.answers.put("/quit")
+            await pilot.pause()
+    screen.executor.shutdown()
+    screen.result.result()

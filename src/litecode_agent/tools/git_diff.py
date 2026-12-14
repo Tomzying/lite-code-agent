@@ -28,7 +28,7 @@ class GitDiffTool:
         command = (
             'git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "Not a Git repository"; exit 2; }\n'
             f"git status --short -- {path}\nprintf '\n{status_marker}\n'\n"
-            f"git diff --no-ext-diff{cached} -- {path}"
+            f"git diff --no-ext-diff --no-textconv --no-color{cached} -- {path}"
         )
         result = execute_command(context, command, max_chars=None)
         status = result.output.split(f"\n{status_marker}\n", 1)[0] if result.success else ""

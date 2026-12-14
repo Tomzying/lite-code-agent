@@ -207,6 +207,7 @@ def main(
             network = _network_status(env)
             ui.workspace(workspace, sandbox=sandbox, network=network)
             if screen is not None:
+                screen.workspace = workspace.resolve() if isinstance(env, LocalEnvironment) else None
                 screen.details = f"{ui._short_path(workspace)} · {sandbox} · net {network}"
                 screen.call_from_thread(screen.query_one("#environment").update, screen.details)
             try:
@@ -286,6 +287,7 @@ def main(
             run_session, status, details=f"{ui._short_path(workspace)} · {sandbox} · net {_network_status(env)}",
             history_path=global_config_dir / "interactive_history.txt",
         )
+        screen.live_output = lambda: agent.live_output()
         ui.console = agent.ui.console = screen.output
         ui.fullscreen = agent.ui.fullscreen = True
         agent.stop_requested = screen.interrupted.is_set

@@ -21,6 +21,7 @@ COMMANDS = (
     Command("/name", "View or set the session name"),
     Command("/usage", "Show session token usage and costs"),
     Command("/status", "Show model, tools and session limits"),
+    Command("/diff", "Show workspace changes (optional --staged)"),
     Command("/help", "Show commands and shortcuts"),
     Command("/quit", "Save session and exit"),
     Command("/login", "Connect a ChatGPT account"),

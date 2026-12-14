@@ -1,4 +1,5 @@
 import json
+import subprocess
 
 import pytest
 from textual.widgets import Static
@@ -63,6 +64,7 @@ async def test_bang_switches_shell_presentation_and_slash_menu_omits_removed_com
             "/name",
             "/usage",
             "/status",
+            "/diff",
             "/help",
             "/quit",
             "/login",
@@ -320,3 +322,53 @@ async def test_last_command_visible_and_draft_can_be_restored(width, height):
             screen.answers.put("/quit")
             await pilot.pause()
     screen.executor.shutdown()
+
+
+def test_workspace_diff_is_local_to_ui(tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    path = tmp_path / "example"
+    path.write_text("first\n")
+    subprocess.run(["git", "add", "example"], cwd=tmp_path, check=True)
+    path.write_text("second\n")
+    agent = make_agent()
+    agent.env.config.cwd = str(tmp_path)
+    with agent.ui.console.capture() as output:
+        agent.handle_command("/diff")
+    assert "+second" in output.get() and "-first" in output.get()
+    with agent.ui.console.capture() as output:
+        agent.handle_command("/diff --staged")
+        agent.handle_command("/diff ; touch unexpected")
+    assert "+first" in output.get() and "+second" not in output.get() and "Usage" in output.get()
+    assert not (tmp_path / "unexpected").exists() and not agent.messages and not agent.n_calls
+
+
+@pytest.mark.asyncio
+async def test_tab_completes_workspace_paths_only(tmp_path):
+    root = tmp_path / "project"
+    (root / "source").mkdir(parents=True)
+    (root / "source" / "中文.py").write_text("private contents")
+    (root / ".env").touch()
+    (root / "outside").symlink_to(tmp_path, target_is_directory=True)
+    screen = ConversationScreen(lambda: screen.request_input(), lambda: "test")
+    screen.workspace = root
+    async with screen.run_test() as pilot:
+        try:
+            for _ in range(100):
+                if screen.waiting:
+                    break
+                await pilot.pause()
+            editor = screen.query_one(TaskInput)
+            for prefix in ("@.e", "@outside/proj", "@../proj", "email@so", "@" + "a" * 1025 + "/"):
+                editor.load_text(prefix)
+                editor.move_cursor(editor.document.end)
+                await pilot.press("tab")
+                assert editor.text == prefix
+            editor.load_text("检查 @so")
+            editor.move_cursor(editor.document.end)
+            await pilot.press("tab", "tab")
+            assert editor.text == "检查 @source/中文.py"
+            await pilot.press("enter")
+        finally:
+            screen.answers.put("/quit")
+    screen.executor.shutdown()
+    assert screen.result.result() == "检查 @source/中文.py"

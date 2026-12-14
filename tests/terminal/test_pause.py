@@ -157,3 +157,99 @@ def test_pause_between_tools_records_completed_and_cancelled_results(tmp_path):
     results = [m for m in checkpoints[0].messages if m.get("role") == "tool"]
     assert [m["extra"]["returncode"] for m in results] == [0, -1]
     assert not marker.exists() and agent.n_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_ctrl_c_stops_batch_and_accepts_new_task(tmp_path):
+    calls = [
+        {"tool_call_id": "1", "name": "bash", "arguments": {"command": "printf finished"}},
+        {
+            "tool_call_id": "2",
+            "name": "bash",
+            "arguments": {"command": "printf partial; touch first; sleep 10; touch late"},
+        },
+        {"tool_call_id": "3", "name": "bash", "arguments": {"command": "touch second"}},
+    ]
+    batch = make_toolcall_output(
+        "batch",
+        [
+            {
+                "id": c["tool_call_id"],
+                "type": "function",
+                "function": {"name": "bash", "arguments": json.dumps(c["arguments"])},
+            }
+            for c in calls
+        ],
+        calls,
+    )
+    path = tmp_path / "stopped.json"
+    agent = InteractiveAgent(
+        DeterministicToolcallModel(outputs=[batch, make_output("done", [])]),
+        LocalEnvironment(cwd=str(tmp_path)),
+        system_template="system",
+        instance_template="{{task}}",
+        output_path=path,
+        cost_limit=0,
+    )
+    screen = ConversationScreen(lambda: agent.run("first task"), lambda: "offline")
+    agent.ui.console = screen.output
+    agent.ui.fullscreen = True
+    agent.stop_requested = screen.interrupted.is_set
+    agent.pause_requested = screen.pause_requested
+    async with screen.run_test(size=(80, 24)) as pilot:
+        try:
+            for _ in range(200):
+                if (tmp_path / "first").exists():
+                    break
+                await asyncio.sleep(0.01)
+            assert (tmp_path / "first").exists()
+            await pilot.press("ctrl+c")
+            await wait_kind(screen, "stopped")
+            assert not (tmp_path / "second").exists() and agent.n_calls == 1
+            results = [m for m in load_session(path).messages if m.get("role") == "tool"]
+            assert [m["extra"]["returncode"] for m in results] == [0, -1, -1]
+            assert results[1]["extra"]["cancelled"] and "partial" in results[1]["extra"]["raw_output"]
+            assert not agent.execution_failures.records and not (tmp_path / "late").exists()
+            await pilot.press("enter")
+            assert screen.waiting and agent.n_calls == 1
+            screen.query_one(TaskInput).load_text("next task")
+            await pilot.press("enter")
+            await wait_kind(screen, "task")
+            assert agent.n_calls == 2 and load_session(path).is_completed
+        finally:
+            screen.answers.put("/quit")
+            await pilot.pause()
+    screen.executor.shutdown()
+    assert screen.result.result()["submission"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_cancel_manual_shell_returns_to_composer(tmp_path):
+    agent = InteractiveAgent(
+        DeterministicToolcallModel(outputs=[]),
+        LocalEnvironment(cwd=str(tmp_path)),
+        system_template="system",
+        instance_template="{{task}}",
+    )
+    screen = ConversationScreen(lambda: agent._prompt_and_handle_slash_commands(""), lambda: "offline")
+    agent.ui.console = screen.output
+    agent.ui.fullscreen = True
+    agent.stop_requested = screen.interrupted.is_set
+    async with screen.run_test() as pilot:
+        try:
+            await wait_kind(screen, "task")
+            screen.query_one(TaskInput).load_text("!touch ready; sleep 10")
+            await pilot.press("enter")
+            for _ in range(200):
+                if (tmp_path / "ready").exists():
+                    break
+                await asyncio.sleep(0.01)
+            assert (tmp_path / "ready").exists()
+            await pilot.press("ctrl+c")
+            await wait_kind(screen, "task")
+            assert not screen.interrupted.is_set() and agent.env.cancel_requested is None
+            await pilot.press("n", "enter")
+        finally:
+            screen.answers.put("/quit")
+    screen.executor.shutdown()
+    assert screen.result.result() == "n" and not agent.n_calls
