@@ -25,6 +25,14 @@ utils/            Shared logging and serialization helpers
   by default. On `--resume`, explicit config files and CLI flags override saved settings.
 - Tool availability depends on the active registry. Keep prompts and history
   compaction consistent with the tools the model can call.
+- In CLI config layers, `tools` replaces the active list and `add_tools` extends it.
+  Model fallback must respect explicit tool lists, including an empty list.
+- Keep direct `!` commands out of model memory and persistent input history.
+  Check deadlines between tools and preserve one result for each native call.
+- Keep credentials in environment variables or the credential store. Test
+  persistence with synthetic values only. Never publish raw session traces.
+- For localization experiments, keep raw trials and plans together. Validate
+  fingerprints before rescoring. Use a fresh directory for changed execution code.
 - Keep local execution sandboxed by default. Unrestricted local execution
   through the CLI requires `--unsafe-local`.
 - Run `ruff check src tests` and `pytest -m "not external"` for core checks.
