@@ -11,6 +11,7 @@ from litecode_agent.models import GLOBAL_MODEL_STATS
 from litecode_agent.models.errors import ProviderContextError
 from litecode_agent.models.utils.budget import RequestBudgetMixin
 from litecode_agent.models.utils.retry import retry
+from litecode_agent.utils.serialize import public_config
 
 logger = logging.getLogger(__name__)
 
@@ -168,5 +169,5 @@ class ModelRuntime(RequestBudgetMixin):
 
     def serialize(self) -> dict:
         return {"model_requests": self.request_events, "response_model": self.response_model,
-                "info": {"config": {"model": self.config.model_dump(mode="json"),
+                "info": {"config": {"model": public_config(self.config.model_dump(mode="json")),
                                     "model_type": f"{type(self).__module__}.{type(self).__name__}"}}}

@@ -241,3 +241,40 @@ assert load_session(sys.argv[2]).is_completed
     assert "old task" in summary and "offline" in summary
     assert "Elapsed" in summary and "Session cost" in summary and "Model calls" in summary
     assert "old.traj.json" in summary
+
+
+def test_fallback_model_preserves_tools_and_additive_explorer():
+    from litecode_agent.config import get_config_from_spec
+    from litecode_agent.run.litecode import resolve_config
+
+    base, gpt, explore = [get_config_from_spec(name) for name in ("litecode.yaml", "chatgpt.yaml", "subagent.yaml")]
+    for tools in ([], [{"type": "read_file"}]):
+        config = resolve_config([base, explore, {"tools": tools}])
+        assert config["tools"] == tools and config["model"]["auth"]["type"] == "chatgpt"
+    assert resolve_config([base, gpt, explore])["tools"] == gpt["tools"] + [
+        {"type": "explore_codebase", "max_workers": 3, "step_limit": 5, "timeout": 90}
+    ]
+    assert resolve_config([base, explore])["tools"][-1]["type"] == "explore_codebase"
+
+
+def test_inline_secrets_do_not_reach_saved_config(tmp_path):
+    from litecode_agent.models.litellm_model import LitellmModel
+
+    model = LitellmModel(
+        model_name="openai/test",
+        model_kwargs={"api_key": "private-canary", "extra_headers": {"X-Service-Key": "private-canary"}},
+        api_key_env="SERVICE_API_KEY",
+    )
+    agent = InteractiveAgent(
+        model,
+        LocalEnvironment(env={"CUSTOM_TOKEN": "private-canary", "LANG": "C"}),
+        system_template="sys",
+        instance_template="{{task}}",
+        model_options={"alt": {"model_kwargs": {"api_key": "private-canary"}}},
+    )
+    path = tmp_path / "saved.json"
+    agent.save(path)
+    assert "private-canary" not in path.read_text() + json.dumps(model.serialize())
+    assert model.config.model_kwargs["api_key"] == "private-canary"
+    config = json.loads(path.read_text())["info"]["config"]
+    assert config["model"]["api_key_env"] == "SERVICE_API_KEY" and config["environment"]["env"] == {"LANG": "C"}

@@ -59,6 +59,20 @@ Examples:
 app = typer.Typer(rich_markup_mode="rich", add_completion=False)
 
 
+def resolve_config(layers: list[dict]) -> dict:
+    config = {}
+    for layer in layers:
+        config = recursive_merge(config, layer)
+        if additions := config.pop("add_tools", None):
+            config["tools"] = [*config.get("tools", []), *additions]
+    model = config.get("model", {})
+    if not model.get("model_name") and not model.get("model_class"):
+        defaults = get_config_from_spec(builtin_config_dir / "chatgpt.yaml")
+        config["model"] = recursive_merge(defaults["model"], model)
+        config.setdefault("tools", defaults["tools"])
+    return config
+
+
 def _network_status(env: Environment) -> str:
     if isinstance(env, SandboxEnvironment):
         return "enabled" if env.config.network_access else "blocked"
@@ -99,6 +113,8 @@ def main(
             raise typer.BadParameter(str(e), param_hint="--resume") from e
     if not session and not config_spec:
         config_spec = [str(DEFAULT_CONFIG_FILE)]
+        if DEFAULT_CONFIG_FILE == builtin_config_dir / "litecode.yaml" and not isinstance(model_name, str) and not isinstance(model_class, str):
+            config_spec.append(str(builtin_config_dir / "chatgpt.yaml"))
     configs = ([session.runtime_config()] if session else []) + [get_config_from_spec(spec) for spec in config_spec]
     configs.append({
         "run": {
@@ -119,9 +135,7 @@ def main(
             "environment_class": environment_class or UNSET,
         },
     })
-    config = recursive_merge(*configs)
-    if not config.get("model", {}).get("model_name") and not config.get("model", {}).get("model_class"):
-        config = recursive_merge(config, get_config_from_spec("chatgpt.yaml"))
+    config = resolve_config(configs)
     if (config.get("model", {}).get("auth") or {}).get("type") != "chatgpt":
         configure_if_first_time()
     if session and not isinstance(output, Path):

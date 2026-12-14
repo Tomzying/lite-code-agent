@@ -27,3 +27,20 @@ def recursive_merge(*dictionaries: dict | None) -> dict:
             else:
                 result[key] = value
     return result
+
+
+def public_config(value: Any) -> Any:
+    """Omit inline credentials from persisted settings without mutating runtime options."""
+    if isinstance(value, list):
+        return [public_config(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {}
+    for key, item in value.items():
+        name = str(key).lower().replace("-", "_")
+        if name in {"headers", "extra_headers", "default_headers", "authorization", "cookie", "credentials"}:
+            continue
+        if name.endswith(("api_key", "apikey", "password", "secret", "token", "private_key", "access_key")):
+            continue
+        result[key] = public_config(item)
+    return result

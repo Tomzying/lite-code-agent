@@ -9,7 +9,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from litecode_agent.exceptions import Submitted
-from litecode_agent.utils.serialize import recursive_merge
+from litecode_agent.utils.serialize import public_config, recursive_merge
 
 
 class LocalEnvironmentConfig(BaseModel):
@@ -66,7 +66,7 @@ class LocalEnvironment:
         return {
             "info": {
                 "config": {
-                    "environment": self.config.model_dump(mode="json"),
+                    "environment": public_config(self.config.model_dump(mode="json")),
                     "environment_type": f"{self.__class__.__module__}.{self.__class__.__name__}",
                 }
             }

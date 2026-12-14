@@ -36,7 +36,7 @@ from litecode_agent.session import write_trajectory
 from litecode_agent.tools import ToolCall, ToolContext, ToolError, ToolRegistry, ToolResult, get_tools
 from litecode_agent.tools.output_store import OutputStore
 from litecode_agent.tools.utils import truncate_output
-from litecode_agent.utils.serialize import recursive_merge
+from litecode_agent.utils.serialize import public_config, recursive_merge
 
 
 class AgentConfig(BaseModel):
@@ -814,9 +814,13 @@ class DefaultAgent:
             "execution_failures": self.execution_failures.snapshot(),
             "trajectory_format": "lite-code-agent-1",
         }
-        return recursive_merge(
+        data = recursive_merge(
             agent_data, self.model.serialize(), self.env.serialize(), self.memory.serialize(), *extra_dicts
         )
+
+        data["info"]["config"] = public_config(data["info"]["config"])
+        data["tool_configs"] = public_config(data["tool_configs"])
+        return data
 
     def save(self, path: Path | None, *extra_dicts) -> dict:
         """Save the trajectory of the agent to a file if path is given. Returns full serialized data.
