@@ -7,3 +7,9 @@ model:
   model_kwargs:
     api_base: https://api.claudecode.net.cn/api/codex/v1
     max_output_tokens: 32768
+tools:
+  - type: search_code
+  - type: read_file
+  - type: apply_patch
+  - type: write_file
+  - type: bash

@@ -85,9 +85,17 @@ def test_default_config_enables_structured_submit():
         "read_file",
         "edit_file",
         "write_file",
-        "apply_patch",
         "bash",
     ]
+    for overlay in ("chatgpt.yaml", "openai_proxy.yaml"):
+        gpt_config = yaml.safe_load(Path(f"src/litecode_agent/config/{overlay}").read_text())
+        assert get_tools(gpt_config["tools"]).names == [
+            "search_code",
+            "read_file",
+            "apply_patch",
+            "write_file",
+            "bash",
+        ]
     assert "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT" not in config["agent"]["instance_template"]
 
 

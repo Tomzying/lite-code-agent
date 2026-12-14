@@ -18,7 +18,7 @@ agent:
       Change the approach before retrying.
     patch_failure: |
       Patch could not be applied. Evidence: {{ evidence }}
-      Read the current file and check the diff before retrying.
+      Read the current file and check the diff before retrying, or switch to edit_file if available.
     unknown: |
       Execution failed; cause unconfirmed. Exit code: {{ returncode }}. Evidence: {{ evidence }}
       Inspect the evidence before retrying.
@@ -154,5 +154,4 @@ tools:
   - type: read_file
   - type: edit_file
   - type: write_file
-  - type: apply_patch
   - type: bash
