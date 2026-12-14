@@ -564,3 +564,10 @@ async def test_live_preview_is_transient_and_explorers_finish_out_of_order(sdk_s
             await pilot.pause()
     screen.executor.shutdown()
     screen.result.result()
+
+
+def test_configured_prices_with_missing_usage_are_unknown():
+    model = OpenAIResponseModel(model_name="offline", input_price_per_million=1, output_price_per_million=2)
+    response = openai.types.responses.Response.model_construct(usage=None)
+    cost = model._calculate_cost(response)
+    assert model.cost_known and not cost["cost_known"] and cost["cost_usd"] is None

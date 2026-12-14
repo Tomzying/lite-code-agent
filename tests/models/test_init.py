@@ -215,3 +215,13 @@ def test_global_call_reservation_blocks_competitors_and_releases_failed_queries(
         assert stats.n_calls == 1
     stats.add_cost(0.5)
     assert stats.n_calls == 1 and stats.cost == 0.5
+
+
+def test_exact_cost_limit_keeps_last_result_and_rejects_next_request():
+    stats = GlobalModelStats()
+    stats.cost_limit = 1
+    stats.add(1)
+    with pytest.raises(RuntimeError, match="limit exceeded"):
+        with stats.reserve_call():
+            pytest.fail("unexpected admission")
+    assert stats.n_calls == 1 and stats.cost == 1

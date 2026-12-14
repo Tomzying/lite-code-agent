@@ -113,6 +113,8 @@ class OpenAIResponseModel(ResponsesFormat, ModelRuntime):
             return {"cost": 0.0, "cost_usd": None, "cost_known": False,
                     "cost_source": "chatgpt_plan" if self.config.auth.type == "chatgpt" else "unknown"}
         usage = response.usage
+        if usage is None or usage.input_tokens is None or usage.output_tokens is None:
+            return {"cost": 0.0, "cost_usd": None, "cost_known": False, "cost_source": "missing_usage"}
         cost = (usage.input_tokens * self.config.input_price_per_million
                 + usage.output_tokens * self.config.output_price_per_million) / 1_000_000
         return {"cost": cost, "cost_usd": cost, "cost_known": True, "cost_source": "configured_price_estimate"}

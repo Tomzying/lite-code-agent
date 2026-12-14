@@ -26,7 +26,7 @@ class GlobalModelStats:
 
     def _begin_call(self) -> None:
         with self._lock:
-            if 0 < self.call_limit <= self._n_calls or 0 < self.cost_limit < self._cost:
+            if 0 < self.call_limit <= self._n_calls or 0 < self.cost_limit <= self._cost:
                 raise RuntimeError(f"Global cost/call limit exceeded: ${self._cost:.4f} / {self._n_calls}")
             self._n_calls += 1
 
