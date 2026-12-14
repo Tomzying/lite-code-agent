@@ -58,7 +58,7 @@ class Finding(BaseModel):
 def finding(status: str, answer: str, env: SandboxEnvironment, *, deadline: float | None = None) -> Finding:
     summary = answer[:1200]
     evidence = []
-    refs = dict.fromkeys(re.findall(r"([\w./-]+\.\w+):([1-9]\d{0,7})\b", summary))
+    refs = dict.fromkeys(re.findall(r"([\w./-]+\.\w+):([1-9]\d{0,7})\b", answer))
     readers = get_tools(READ_TOOLS)
     for path, line in list(refs)[:5]:
         if deadline is not None and time.monotonic() >= deadline:

@@ -170,6 +170,8 @@ def test_read_only_workspace_and_verified_exploration_evidence(tmp_path):
     assert (tmp_path / "sample.py").read_text() == "pass\n"
     report = finding("Answered", "sample.py:1 sample.py:2 ../outside.py:1 missing.py:8", env)
     assert [ref.model_dump() for ref in report.evidence] == [{"path": "sample.py", "line": 1}]
+    late = finding("Answered", "x" * 1200 + " sample.py:1", env)
+    assert len(late.summary) == 1200 and late.evidence == report.evidence
 
 
 def test_cancel_sandbox_process_group_preserves_partial_output_and_releases_workspace(sandbox):

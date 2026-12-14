@@ -373,12 +373,17 @@ def report(output: Path, cache: Path = Path("downloads/localization")):
     """Rescore original answers without a model request. Keep raw trials intact."""
     plan = json.loads((output / "plan.json").read_text())
     scored = []
-    for name in plan["ids"]:
-        gold = json.loads((cache / (name + ".json")).read_text())["gold"]
+    for name, expected in zip(plan["ids"], plan["fingerprints"], strict=True):
+        task = json.loads((cache / (name + ".json")).read_text())
+        if task["id"] != name or fingerprint(task, cache / name) != expected:
+            raise ValueError(f"Workspace or task differs from the frozen plan: {name}")
+        gold = task["gold"]
         for repeat in range(plan["repeats"]):
             for arm in ARMS:
                 directory = output / name / str(repeat) / arm
                 row = json.loads((directory / "result.json").read_text())
+                if row["id"] != name or row["arm"] != arm or row["max_workers"] != plan["arms"][arm]:
+                    raise ValueError(f"Trial does not match its plan: {directory}")
                 answer = json.loads((directory / "main.traj.json").read_text())["info"]["submission"]
                 raw = score(answer, gold, strict=True)
                 scored.append(

@@ -133,3 +133,23 @@ def test_plan_tokens_include_children_and_retries_without_double_counting(tmp_pa
     assert usage(tmp_path)["total_tokens"] is None
     child.unlink()
     assert usage(tmp_path)["input_tokens"] is None
+
+
+def test_report_refuses_changed_sources_before_overwriting(tmp_path):
+    from litecode_agent.run.benchmarks.localization import report
+
+    workspace = tmp_path / "task"
+    workspace.mkdir()
+    source = workspace / "app.py"
+    source.write_text("before")
+    task = {"id": "task", "gold": ["app.py"]}
+    (tmp_path / "task.json").write_text(json.dumps(task))
+    (tmp_path / "plan.json").write_text(
+        json.dumps({"ids": ["task"], "fingerprints": [fingerprint(task, workspace)], "repeats": 1})
+    )
+    original = tmp_path / "summary.json"
+    original.write_text("unchanged")
+    source.write_text("after")
+    with pytest.raises(ValueError, match="frozen plan"):
+        report(tmp_path, tmp_path)
+    assert original.read_text() == "unchanged"
