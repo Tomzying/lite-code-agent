@@ -19,6 +19,8 @@ COMMANDS = (
     Command("/resume", "Restore a saved session by name or path"),
     Command("/model", "View or switch models"),
     Command("/name", "View or set the session name"),
+    Command("/usage", "Show session token usage and costs"),
+    Command("/status", "Show model, tools and session limits"),
     Command("/help", "Show commands and shortcuts"),
     Command("/quit", "Save session and exit"),
     Command("/login", "Connect a ChatGPT account"),
@@ -31,10 +33,16 @@ MODES = {
 }
 
 
-def matching_commands(text: str) -> list[Command]:
+def is_path_input(text: str) -> bool:
+    first = text.strip().split(maxsplit=1)
+    return bool(first and first[0].startswith("/") and ("/" in first[0][1:] or "." in first[0]))
+
+
+def matching_commands(text: str, *, recovery: bool = False) -> list[Command]:
     if not text.startswith("/") or any(c.isspace() for c in text):
         return []
-    return [command for command in COMMANDS if command.name.startswith(text)]
+    choices = (Command("/retry", "Retry the failed request"), *COMMANDS) if recovery else COMMANDS
+    return [command for command in choices if command.name.startswith(text)]
 
 
 PAUSE_INPUT = "\x00pause"

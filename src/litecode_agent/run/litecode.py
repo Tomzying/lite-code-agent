@@ -26,7 +26,7 @@ from litecode_agent.run.utilities.config import configure_if_first_time
 from litecode_agent.session import SessionError, load_session, new_session_path
 from litecode_agent.terminal import TerminalUI
 from litecode_agent.terminal.screen import ConversationScreen
-from litecode_agent.terminal.ui import model_label
+from litecode_agent.terminal.ui import format_cost, model_label
 from litecode_agent.tools import get_tools
 from litecode_agent.utils.serialize import UNSET, recursive_merge
 
@@ -139,7 +139,7 @@ def main(
         environment = settings.get("environment", {}).copy()
         if unsafe_local is True:
             environment = {key: value for key, value in environment.items()
-                           if key not in ("read_paths", "write_paths", "network_access")}
+                           if key not in ("read_paths", "write_paths", "network_access", "read_only")}
             environment["environment_class"] = "local"
         elif environment.get("environment_class") in ("local", "litecode_agent.environments.local.LocalEnvironment"):
             raise ValueError("Unrestricted LocalEnvironment requires --unsafe-local. Use sandbox for local isolation.")
@@ -201,7 +201,9 @@ def main(
                 environment=env_config.get("environment_class") or type(env).__name__,
             )
             workspace = env.workspace if isinstance(env, SandboxEnvironment) else Path(env_config.get("cwd") or Path.cwd())
-            sandbox = "Seatbelt · project writable" if isinstance(env, SandboxEnvironment) else type(env).__name__
+            sandbox = type(env).__name__
+            if isinstance(env, SandboxEnvironment):
+                sandbox = "Seatbelt · project read-only" if env.config.read_only else "Seatbelt · project writable"
             network = _network_status(env)
             ui.workspace(workspace, sandbox=sandbox, network=network)
             if screen is not None:
@@ -210,6 +212,7 @@ def main(
             try:
                 if session:
                     show_task = True
+                    trajectory = session.data
                     stats = session.data.get("info", {}).get("model_stats", {})
                     agent.restore_session(session.data)
                     if isinstance(agent, InteractiveAgent):
@@ -220,31 +223,26 @@ def main(
                     if session.is_completed and not next_task:
                         next_task = agent._prompt_and_handle_slash_commands("", _multiline=True).strip()
                         show_task = screen is None
-                        while next_task == "/model":
-                            next_task = agent._prompt_and_handle_slash_commands("", _multiline=True).strip()
                         if not next_task:
                             return agent
-                    result = (agent.resume(session.data, next_task, show_task=show_task)
-                              if isinstance(agent, InteractiveAgent) else agent.resume(session.data, next_task))
+                        trajectory = agent.serialize()
+                    result = (agent.resume(trajectory, next_task, show_task=show_task)
+                              if isinstance(agent, InteractiveAgent) else agent.resume(trajectory, next_task))
                 else:
                     run_task = config.get("run", {}).get("task", UNSET)
                     show_task = screen is None or run_task is not UNSET
                     if run_task is UNSET:
                         ui.input_prompt()
-                        while True:
-                            run_task = (agent._prompt_and_handle_slash_commands("", _multiline=True).strip()
-                                        if isinstance(agent, InteractiveAgent) else _multiline_prompt().strip())
-                            if not run_task:
-                                return agent
-                            if isinstance(agent, InteractiveAgent) and run_task == "/model":
-                                continue
-                            break
+                        run_task = (agent._prompt_and_handle_slash_commands("", _multiline=True).strip()
+                                    if isinstance(agent, InteractiveAgent) else _multiline_prompt().strip())
+                        if not run_task:
+                            return agent
                     result = (agent.run(run_task, show_task=show_task)
                               if isinstance(agent, InteractiveAgent) else agent.run(run_task))
             except UserInterruption as error:
                 result = error.messages[-1].get("extra", {})
                 if result.get("exit_status") not in {"SessionSwitched", "SessionCleared"}:
-                    if agent.messages:
+                    if agent.messages and agent.messages[-1].get("role") != "exit":
                         agent.add_messages(*error.messages)
                         agent.save(agent.config.output_path)
                     return agent
@@ -259,14 +257,28 @@ def main(
         def status():
             name = model_label(agent.model)
             requested = model_label(agent.model, resolved=False)
-            options = getattr(agent.model.config, "model_kwargs", {})
-            reasoning = options.get("reasoning_effort") if isinstance(options, dict) else None
+            options = getattr(agent.model.config, "model_kwargs", {}) or {}
+            reasoning = options.get("reasoning_effort")
+            if not reasoning and isinstance(options.get("reasoning"), dict):
+                reasoning = options["reasoning"].get("effort")
             used = agent.last_request_tokens
             budget = agent.input_budget()
-            context = f"context ≈ {used / budget:.0%}/{budget / 1000:.0f}k" if used is not None else f"context —/{budget / 1000:.0f}k"
+            context = f"Context ≈{used / budget:.0%}" if used is not None and budget else "Context —"
+            facts = [format_cost(agent.display_cost), f"{agent.n_calls} calls", context]
+            if requested != name:
+                facts.append(f"requested {requested}")
+            if reasoning:
+                facts.append(f"reasoning {reasoning}")
             if callable(getattr(type(agent.model), "model_capabilities", None)) and "fallback" in agent.model.model_capabilities().source:
-                context += " · limits fallback"
-            return f"{agent.display_cost if isinstance(agent.display_cost, str) else f'${agent.cost:.4f}'} · {context.replace('context ', '')}" + (f" · requested {requested}" if requested != name else "") + (f" · reasoning {reasoning}" if reasoning else "") + f" | {name}"
+                facts.append("limits fallback")
+            events = getattr(agent.model, "request_events", [])
+            if events and screen and not screen.waiting and screen.activity.startswith("Thinking"):
+                last = events[-1]
+                if last.get("status") == "failed":
+                    facts.insert(0, f"Attempt {last.get('attempt', 1)} failed · {last.get('http_status') or last.get('error_type')}")
+                elif last.get("status") == "pending" and last.get("attempt", 1) > 1:
+                    facts.insert(0, f"Retry {last.get('attempt', 1) - 1}")
+            return " · ".join(facts) + f" | {name}"
 
         workspace = env.workspace if isinstance(env, SandboxEnvironment) else Path(env_config.get("cwd") or Path.cwd())
         sandbox = "Seatbelt" if isinstance(env, SandboxEnvironment) else type(env).__name__

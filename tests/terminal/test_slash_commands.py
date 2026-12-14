@@ -40,7 +40,7 @@ async def test_bang_switches_shell_presentation_and_slash_menu_omits_removed_com
             await pilot.pause()
         editor = screen.query_one(TaskInput)
         assert str(screen.query_one("#prompt", Static).render()) == "❯"
-        assert editor.placeholder == "" and not screen.query_one("#composer").border_title
+        assert "/ commands" in editor.placeholder and not screen.query_one("#composer").border_title
         assert not screen.query("#keys")
         await pilot.press("!")
         await pilot.pause()
@@ -61,6 +61,8 @@ async def test_bang_switches_shell_presentation_and_slash_menu_omits_removed_com
             "/resume",
             "/model",
             "/name",
+            "/usage",
+            "/status",
             "/help",
             "/quit",
             "/login",
@@ -260,3 +262,61 @@ async def test_resume_picker_keeps_invalid_filters_and_duplicate_names_out_of_ch
     assert screen.result.result() == str(second.resolve())
     assert selected[0].path == second.resolve() and agent.n_calls == 0
     assert screen.history == [] and agent.messages == [{"role": "user", "content": "current conversation"}]
+
+
+def test_renaming_waiting_session_keeps_completed_checkpoint(tmp_path):
+    path = tmp_path / "checkpoint.traj.json"
+    agent = make_agent(DeterministicModel(outputs=[make_output("done", [])]), output_path=path)
+    answers = iter(["/name renamed", "/status", "/usage", ""])
+    checkpoints = []
+
+    def next_input(*args, **kwargs):
+        checkpoints.append(load_session(path))
+        return next(answers)
+
+    token = screen_prompt.set(next_input)
+    try:
+        assert agent.run("task")["submission"] == "done"
+    finally:
+        screen_prompt.reset(token)
+    assert checkpoints[-1].title == "renamed"
+    assert all(s.is_completed and s.data["info"]["submission"] == "done" for s in checkpoints)
+    assert agent.n_calls == 1 and agent.handle_command("/Users/example/app.py review") is None
+    assert agent.handle_command("/modle") == ""
+
+
+def test_resume_omits_child_artifacts_but_accepts_explicit_path(tmp_path):
+    main = new_session_path(tmp_path)
+    child = main.with_suffix(".outputs") / "children" / "batch" / "0.traj.json"
+    for path in (main, child):
+        write_trajectory(
+            path, {"trajectory_format": "lite-code-agent-1", "messages": [{"role": "user", "content": "hello"}]}
+        )
+    assert [s.path for s in list_sessions(tmp_path)] == [main.resolve()]
+    assert load_session(child).path == child.resolve()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("width", "height"), [(80, 24), (44, 16)])
+async def test_last_command_visible_and_draft_can_be_restored(width, height):
+    screen = ConversationScreen(
+        lambda: screen.request_input(),
+        lambda: "Subscription · Context ≈20% | Luna",
+        details="project · Seatbelt · net blocked",
+    )
+    async with screen.run_test(size=(width, height)) as pilot:
+        try:
+            await pilot.pause()
+            await pilot.press("/", "up")
+            await pilot.pause()
+            visible = "\n".join(line.text for line in screen.screen._compositor.render_strips())
+            assert "❯ /account" in visible and "Luna" in visible and "Seatbelt" in visible
+            await pilot.press("escape", "ctrl+c")
+            editor = screen.query_one(TaskInput)
+            assert not editor.text and screen.waiting
+            await pilot.press("ctrl+z")
+            assert editor.text == "/"
+        finally:
+            screen.answers.put("/quit")
+            await pilot.pause()
+    screen.executor.shutdown()

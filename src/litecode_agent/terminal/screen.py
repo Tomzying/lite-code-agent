@@ -26,7 +26,7 @@ from textual.strip import Strip
 from textual.widgets import RichLog, Static, TextArea
 
 from litecode_agent.terminal.clipboard import read_clipboard
-from litecode_agent.terminal.commands import MODES, USER_ICON, matching_commands
+from litecode_agent.terminal.commands import MODES, USER_ICON, is_path_input, matching_commands
 from litecode_agent.terminal.theme import (
     ACCENT,
     AGENT_COLOR,
@@ -216,7 +216,7 @@ class ConversationScreen(App):
     #prompt { width: 2; height: 1; color: $lc-accent; }
     #input, #input:focus { height: 1fr; width: 1fr; border: none; padding: 0; }
     #activity { height: 1; margin-top: 1; padding: 0; color: $lc-muted; text-style: bold; }
-    #environment { height: auto; max-height: 2; padding: 0; color: $lc-text; }
+    #environment { height: 1; padding: 0; color: $lc-text; }
     #status { height: auto; max-height: 2; padding: 0; color: $lc-muted; }
     """
     )
@@ -224,7 +224,8 @@ class ConversationScreen(App):
         Binding("escape", "escape", show=False, priority=True),
         Binding("ctrl+c", "copy_or_stop", show=False, priority=True),
         Binding("ctrl+shift+c,super+c", "copy_selection", show=False, priority=True),
-        Binding("ctrl+q", "stop", show=False, priority=True),
+        Binding("ctrl+d", "end_input", show=False, priority=True),
+        Binding("ctrl+q", "quit_session", show=False, priority=True),
         Binding("pageup", "history_up", show=False, priority=True),
         Binding("pagedown", "history_down", show=False, priority=True),
     ]
@@ -249,6 +250,7 @@ class ConversationScreen(App):
         self.follow_pending = False
         self.waiting = False
         self.interrupted = Event()
+        self.quitting = False
         self.pause_requested = Event()
         self.last_escape = 0.0
         self.escape_newline = False
@@ -292,8 +294,11 @@ class ConversationScreen(App):
             self.call_from_thread(self.exit)
 
     def request_input(self, *args, **kwargs) -> str:
+        if (kwargs.get("input_kind") == "stopped") and not self.quitting:
+            self.interrupted.clear()
+            self.pause_requested.clear()
         if self.interrupted.is_set():
-            return "/quit"
+            return "" if kwargs.get("input_kind") == "stopped" else "/quit"
         self.call_from_thread(
             self.enable_input,
             kwargs.get("input_kind", "task"),
@@ -305,6 +310,8 @@ class ConversationScreen(App):
     def enable_input(
         self, input_kind: str = "task", choices: list[str] | None = None, selected: str | None = None
     ) -> None:
+        self.last_escape = 0.0
+        self.escape_newline = False
         self.input_mode = "auto"
         self.input_kind = input_kind
         self.model_choices = choices or []
@@ -330,7 +337,12 @@ class ConversationScreen(App):
         editor = self.query_one("#input", TaskInput)
         text = editor.text
         selecting_model = bool(self.model_choices)
-        shell_input = not selecting_model and self.input_kind in {"task", "pause"} and text.startswith("!")
+        shell_input = not selecting_model and self.input_kind in {"task", "pause", "stopped"} and text.startswith("!")
+        if not selecting_model and not text.strip() and self.input_kind != "pause":
+            return
+        if self.input_kind == "recovery" and not text.strip().startswith("/"):
+            self.notify("Choose /retry, /model or /quit. Your draft is still here.", severity="warning")
+            return
         if shell_input and not text[1:].strip():
             return
         if selecting_model:
@@ -340,25 +352,40 @@ class ConversationScreen(App):
         if self.command_matches and text not in {command.name for command in self.command_matches}:
             self.complete_command()
             return
-        if not selecting_model and text.strip() and (not self.history or text != self.history[-1]):
+        if (
+            not selecting_model
+            and text.strip()
+            and not shell_input
+            and text != "/quit"
+            and (not self.history or text != self.history[-1])
+        ):
             self.history.append(text)
             if self.history_file:
                 self.history_file.append_string(text)
-        self.waiting = False
         self.command_matches = []
         self.model_choices = []
         self.model_matches = []
         self.query_one("#command-menu").display = False
+
+        if (
+            not selecting_model
+            and not shell_input
+            and text.strip()
+            and (not text.lstrip().startswith("/") or is_path_input(text))
+        ):
+            self.write_log(Text(""))
+            for part in message_parts("user", text, self.message_width, markdown=False):
+                self.write_log(part)
+        self._finish_input(text)
+
+    def _finish_input(self, answer: str) -> None:
+        self.waiting = False
+        editor = self.query_one(TaskInput)
         editor.load_text("")
         editor.read_only = True
         editor.show_cursor = False
         self.set_activity("Working…")
-        if not selecting_model and not shell_input and text.strip() and not text.lstrip().startswith("/"):
-            self.write_log(Text(""))
-            for part in message_parts("user", text, self.message_width, markdown=False):
-                self.write_log(part)
-        self.answers.put(text)
-        self.refresh_status()
+        self.answers.put(answer)
 
     def apply_input_mode(self) -> None:
         icon, _, color, _ = MODES[self.input_mode]
@@ -366,17 +393,23 @@ class ConversationScreen(App):
         composer.styles.border_top = ("solid", color)
         composer.styles.border_bottom = ("solid", color)
         self.query_one("#prompt", Static).update(Text(icon, style=color))
+        hints = {
+            "session": "Filter sessions by number or name…",
+            "model": "Filter models…",
+            "pause": "Enter to continue · type to redirect",
+            "recovery": "/retry · /model · /quit",
+            "stopped": "New task · /quit to exit",
+        }
+        default = "Task · / commands · ! shell"
         self.query_one(TaskInput).placeholder = (
-            ("Filter sessions by number or name…" if self.input_kind == "session" else "Filter models…")
-            if self.model_choices
-            else ""
+            "Shell command" if self.input_mode == "human" else hints.get(self.input_kind, default)
         )
 
     def update_input_mode(self) -> None:
         if not self.waiting or self.model_choices:
             return
         editor = self.query_one(TaskInput)
-        mode = "human" if self.input_kind in {"task", "pause"} and editor.text.startswith("!") else "auto"
+        mode = "human" if self.input_kind in {"task", "pause", "stopped"} and editor.text.startswith("!") else "auto"
         if mode != self.input_mode:
             self.input_mode = mode
             self.apply_input_mode()
@@ -401,22 +434,13 @@ class ConversationScreen(App):
             menu = self.query_one("#command-menu", Static)
             menu.display = True
             title = "Sessions" if self.input_kind == "session" else "Models"
-            text = Text(f"{title} ({len(matches)}) · ↑↓ / Ctrl+N/P · Enter select · Esc cancel\n\n", style=MUTED_COLOR)
-            start = max(0, self.model_index - 4)
-            for index in range(start, min(len(matches), start + 8)):
-                selected = index == self.model_index
-                text.append(
-                    f"{'❯' if selected else ' '} {matches[index]}\n",
-                    style=f"bold {SELECTION_FOREGROUND} on {SELECTION_BACKGROUND}" if selected else MUTED_COLOR,
-                )
-            if not matches:
-                text.append(f"No matching {title.lower()}. Edit the filter or Esc to cancel.")
-            text.rstrip()
-            menu.update(text)
+            self.render_menu(title, matches, self.model_index)
             return
         previous = self.command_matches
         self.command_matches = (
-            matching_commands(editor.text) if self.waiting and editor.text != self.dismissed_command else []
+            matching_commands(editor.text, recovery=self.input_kind == "recovery")
+            if self.waiting and editor.text != self.dismissed_command
+            else []
         )
         if editor.text != self.dismissed_command:
             self.dismissed_command = None
@@ -427,14 +451,25 @@ class ConversationScreen(App):
         if not self.command_matches:
             return
         self.command_index %= len(self.command_matches)
-        text = Text("↑↓ select   Tab complete   Enter confirm   Esc close\n\n", style=MUTED_COLOR)
-        for index, command in enumerate(self.command_matches):
-            selected = index == self.command_index
-            text.append(
-                f"{'❯' if selected else ' '} {command.name:<9} {command.description}\n",
-                style=f"bold {SELECTION_FOREGROUND} on {SELECTION_BACKGROUND}" if selected else MUTED_COLOR,
-            )
-        text.rstrip()
+        self.render_menu(
+            "Commands", [f"{cmd.name:<9} {cmd.description}" for cmd in self.command_matches], self.command_index
+        )
+
+    def render_menu(self, title: str, items: list[str], index: int) -> None:
+        menu = self.query_one("#command-menu", Static)
+        width = max(1, self.size.width - 6)
+        count = min(8, max(1, self.size.height - self.query_one("#composer").region.height - 9))
+        start = max(0, min(index - count // 2, len(items) - count))
+        label = f"{title} {index + 1 if items else 0}/{len(items)} · ↑↓ select · Esc close"
+        text = Text(label, style=MUTED_COLOR)
+        text.truncate(width, overflow="ellipsis")
+        for i in range(start, min(start + count, len(items))):
+            style = f"bold {SELECTION_FOREGROUND} on {SELECTION_BACKGROUND}" if i == index else MUTED_COLOR
+            row = Text(("❯ " if i == index else "  ") + items[i], style=style)
+            row.truncate(width, overflow="ellipsis")
+            text.append("\n").append_text(row)
+        if not items:
+            text.append("\nNo matching " + title.lower())
         menu.update(text)
 
     def move_command(self, direction: int) -> None:
@@ -451,7 +486,6 @@ class ConversationScreen(App):
             editor = self.query_one(TaskInput)
             editor.load_text(self.command_matches[self.command_index].name)
             editor.move_cursor(editor.document.end)
-
     def on_text_selected(self) -> None:
         if self.query_one(SelectableHistory).text_selection is not None:
             self.action_copy_selection()
@@ -465,7 +499,7 @@ class ConversationScreen(App):
                 self.copy_to_clipboard(editor.selected_text)
 
     def action_paste_clipboard(self) -> None:
-        if not self.waiting or self.input_kind not in {"task", "pause"} or self.model_choices:
+        if not self.waiting or self.input_kind not in {"task", "pause", "stopped"} or self.model_choices:
             return
         try:
             content = read_clipboard()
@@ -514,6 +548,7 @@ class ConversationScreen(App):
         self.follow_latest = True
         self.follow_pending = False
         self.interrupted.clear()
+        self.quitting = False
         self.pause_requested.clear()
         self.command_matches = []
         self.model_choices = []
@@ -544,6 +579,8 @@ class ConversationScreen(App):
 
     def on_resize(self) -> None:
         self.schedule_follow()
+        if self.waiting:
+            self.update_command_menu()
 
     def set_activity(self, message: str) -> None:
         if self.interrupted.is_set():
@@ -600,8 +637,8 @@ class ConversationScreen(App):
         if self.model_choices:
             self.model_choices = []
             self.model_matches = []
-            self.query_one(TaskInput).load_text("")
-            self.submit_input()
+            self.query_one("#command-menu").display = False
+            self._finish_input("")
             return
         now = monotonic()
         if self.last_escape and now - self.last_escape <= 0.5:
@@ -611,6 +648,7 @@ class ConversationScreen(App):
             return
         self.last_escape = now
         if self.command_matches:
+            self.last_escape = 0.0
             self.dismissed_command = self.query_one(TaskInput).text
             self.update_command_menu()
         else:
@@ -619,7 +657,7 @@ class ConversationScreen(App):
     def action_pause(self) -> None:
         editor = self.query_one(TaskInput)
         if self.waiting:
-            editor.load_text("")
+            editor.clear()
             self.dismissed_command = None
             self.update_command_menu()
             editor.focus()
@@ -627,13 +665,32 @@ class ConversationScreen(App):
         self.pause_requested.set()
         self.set_activity("Pausing…")
 
+    def action_end_input(self) -> None:
+        if not self.waiting or self.query_one(TaskInput).text or self.model_choices:
+            return
+        if self.input_kind in {"task", "stopped"}:
+            self._finish_input("")
+        else:
+            self.action_quit_session()
+
+    def action_quit_session(self) -> None:
+        self.quitting = True
+        if self.waiting:
+            self.interrupted.set()
+            self._finish_input("/quit")
+        else:
+            self.interrupted.set()
+            self.set_activity("Stopping…")
+
     def action_stop(self) -> None:
         if self.model_choices:
             self.action_escape()
             return
         if self.waiting:
-            self.query_one("#input", TaskInput).load_text("/quit")
-            self.submit_input()
+            if self.query_one(TaskInput).text:
+                self.action_pause()
+            else:
+                self.action_quit_session()
         else:
             self.interrupted.set()
             self.set_activity("Stopping…")

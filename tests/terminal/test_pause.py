@@ -77,7 +77,7 @@ async def test_double_escape_pauses_and_cancels_pending_tools(tmp_path):
         await wait_kind(screen, "task")
         assert agent.n_calls == 2 and agent.cost == 2 and not marker.exists()
         assert any("改为只解释代码" in m.get("content", "") for m in agent.messages)
-        await pilot.press("enter")
+        await pilot.press("ctrl+d")
         await pilot.pause()
     screen.executor.shutdown(wait=True)
     assert screen.result.result()["task_status"] == "completed"

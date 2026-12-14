@@ -7,13 +7,17 @@ from threading import Thread
 
 import openai
 import pytest
+from textual.widgets import RichLog
 
 from litecode_agent.agents.default import DefaultAgent
+from litecode_agent.agents.interactive import InteractiveAgent
 from litecode_agent.environments.local import LocalEnvironment
+from litecode_agent.environments.sandbox import SandboxEnvironment
 from litecode_agent.exceptions import FormatError, OutputTruncated, TimeExceeded, UserInterruption
 from litecode_agent.models import GLOBAL_MODEL_STATS, get_model
 from litecode_agent.models.openai_response_model import OpenAIResponseModel, ResponseFailure
 from litecode_agent.run.benchmarks.harness_worker import litecode_usage
+from litecode_agent.terminal.screen import ConversationScreen, TaskInput
 from litecode_agent.tools import ToolCall, ToolRegistry, get_tools
 
 
@@ -174,7 +178,6 @@ def test_oauth_configuration_cannot_redirect_credentials():
 
 
 def test_switching_connections_does_not_inherit_account_credentials(tmp_path):
-    from litecode_agent.agents.interactive import InteractiveAgent
     from litecode_agent.models.litellm_model import LitellmModel
 
     original = OpenAIResponseModel(model_name="test", auth={"type": "chatgpt", "profile": "work"})
@@ -295,12 +298,10 @@ def test_transient_failures_stop_at_configured_retry_limit(sdk_server):
 
 @pytest.mark.parametrize(("model_name", "failure"), [("empty-title", "FormatError"), ("incomplete-title", "OutputTruncated")])
 def test_failed_session_naming_preserves_usage_and_continues_task(sdk_server, tmp_path, model_name, failure):
-    from litecode_agent.agents.interactive import InteractiveAgent
-
     base, calls = sdk_server
     agent = InteractiveAgent(sdk_model(base, model_name, model_kwargs={"stream": True}), LocalEnvironment(cwd=str(tmp_path)),
                              tools=ToolRegistry([]), system_template="system", instance_template="{{task}}",
-                             cost_limit=0, confirm_exit=False, output_path=tmp_path / "session.json")
+                             cost_limit=0, generate_title=True, confirm_exit=False, output_path=tmp_path / "session.json")
     assert agent.run("hello")["exit_status"] == "Answered"
     assert agent.session_info["title"] == "hello" and agent.session_info["title_source"] == "task"
     assert agent.session_info["title_error"] == failure
@@ -442,3 +443,53 @@ def test_read_only_exploration_shares_budget_without_history_or_tools(sdk_server
     assert [t["messages"][1]["extra"]["user_task"] for t in traces] == call.arguments["tasks"]
     assert all(t["info"]["config"]["environment"]["read_only"] for t in traces)
     assert not parent.call_tool(call).success and len(calls) == 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("model_name", "hint"), [("failed", "usage limit"), ("context", "Context limit")])
+async def test_fullscreen_request_failure_waits_for_explicit_retry(sdk_server, tmp_path, model_name, hint):
+    from litecode_agent.session import load_session
+
+    base, calls = sdk_server
+    agent = InteractiveAgent(
+        sdk_model(base, model_name, model_kwargs={"stream": True}),
+        LocalEnvironment(cwd=str(tmp_path)),
+        tools=ToolRegistry([]),
+        system_template="system",
+        instance_template="{{task}}",
+        cost_limit=0,
+        output_path=tmp_path / "recovery.json",
+    )
+    screen = ConversationScreen(lambda: agent.run("hello"), lambda: "offline")
+    agent.ui.console = screen.output
+    agent.ui.fullscreen = True
+    async with screen.run_test(size=(100, 40)) as pilot:
+        async def wait_for(kind):
+            for _ in range(120):
+                if screen.waiting and screen.input_kind == kind:
+                    return
+                await pilot.pause(0.025)
+            pytest.fail(f"Expected {kind} prompt")
+
+        try:
+            await wait_for("recovery")
+            assert load_session(agent.config.output_path).data["model_requests"][0]["status"] == "failed"
+            assert agent.session_info["title_source"] == "task"
+            for command in ("/usage", "/status", "/model test", "/retry"):
+                assert len(calls) == 1
+                screen.query_one(TaskInput).load_text(command)
+                await pilot.pause()
+                await pilot.press("enter")
+                await wait_for("task" if command == "/retry" else "recovery")
+            log = "\n".join(line.text for line in screen.query_one(RichLog).lines)
+            assert "Request failed" in log and "Session usage" in log and "Session status" in log
+            assert hint in log and "sdk-secret" not in log
+            if model_name == "failed":
+                assert "Cached input" in log and "Reasoning" in log
+            assert len(calls) == 2 and calls[-1][0]["model"] == "test"
+            assert load_session(agent.config.output_path).is_completed
+        finally:
+            screen.answers.put("/quit")
+            await pilot.pause()
+    screen.executor.shutdown()
+    assert screen.result.result()["submission"] == "done"

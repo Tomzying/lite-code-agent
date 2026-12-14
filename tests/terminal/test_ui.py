@@ -109,6 +109,11 @@ def test_quiet_mode_hides_success_but_keeps_failures_and_final_result():
 
     ui.tool_result({"tool_name": "read_file", "returncode": 0, "raw_output": "source"})
     ui.tool_result({"tool_name": "bash", "returncode": 2, "raw_output": "bad command"})
+    ui.tool_result({
+        "tool_name": "explore_codebase",
+        "returncode": 0,
+        "children": [{"status": "Answered"}, {"status": "TimeExceeded"}],
+    })
     ui.final(
         {},
         "fallback",
@@ -117,6 +122,7 @@ def test_quiet_mode_hides_success_but_keeps_failures_and_final_result():
     text = output.getvalue()
     assert "read_file" not in text
     assert "✗ bash" in text and "bad command" in text
+    assert "⚠ explore_codebase · 1/2 answered" in text and "Investigator 2 · TimeExceeded" in text
     assert "fallback" in text
 
 

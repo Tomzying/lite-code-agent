@@ -114,7 +114,7 @@ def test_cli_switch_saves_original_and_resumes_completed_session(tmp_path):
             }
         )
     )
-    inputs = iter(["/resume " + str(saved), "continue previous task", ""])
+    inputs = iter(["/resume " + str(saved), "/name renamed after resume", "continue previous task", ""])
     token = screen_prompt.set(lambda *args, **kwargs: next(inputs))
     try:
         resumed = main(
@@ -138,6 +138,7 @@ def test_cli_switch_saves_original_and_resumes_completed_session(tmp_path):
     assert load_session(current).data["info"]["exit_status"] == "SessionSwitched"
     assert resumed.config.output_path == saved.resolve()
     restored = load_session(saved)
+    assert restored.title == "renamed after resume"
     assert restored.is_completed and restored.data["info"]["model_stats"]["api_calls"] == 2
     assert any(m.get("content") == "previous task" for m in restored.messages)
     assert any(m.get("extra", {}).get("resume") for m in restored.messages)
@@ -154,6 +155,7 @@ def test_llm_session_title_is_saved_once_separately_from_history(tmp_path):
     agent = InteractiveAgent(
         model,
         LocalEnvironment(cwd=str(tmp_path)),
+        generate_title=True,
         system_template="system",
         instance_template="{{task}}\n<system_information>internal platform</system_information>",
         confirm_exit=False,

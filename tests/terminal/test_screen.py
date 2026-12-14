@@ -159,6 +159,8 @@ async def test_fullscreen_input_confirmation_history_and_status():
         assert history.scroll_y < history.max_scroll_y
         assert "18%/57k" in str(screen.query_one("#status", Static).render())
         await pilot.press("enter")
+        assert screen.waiting and len(answers) == 1
+        await pilot.press("ctrl+d")
         await wait_for_input(screen)
         await pilot.press("ctrl+c")
         await pilot.pause()
@@ -211,7 +213,7 @@ async def test_real_agent_continues_saves_and_restores_prompt_routing(tmp_path):
         await pilot.press("n", "e", "x", "t", "enter")
         await wait_for_input(screen)
         assert agent.cost == 0.03 and agent.n_calls == 2
-        await pilot.press("enter")
+        await pilot.press("ctrl+d")
         await pilot.pause()
     screen.executor.shutdown(wait=True)
     assert screen.result.result()["submission"] == "Second answer"
@@ -264,7 +266,7 @@ async def test_resumed_task_echoes_once_and_repeated_input_still_runs(tmp_path):
         await wait_for_input(screen)
         assert "".join(line.text for line in screen.query_one(RichLog).lines).count("User: Hello") == 2
         assert agent.n_calls == 3
-        await pilot.press("enter")
+        await pilot.press("ctrl+d")
         await pilot.pause()
     screen.executor.shutdown(wait=True)
     assert screen.result.result()["submission"] == "second"
@@ -317,7 +319,7 @@ async def test_waiting_indicator_footer_layout_and_consistent_accent():
         await wait_for_input(screen)
         await pilot.pause()
         assert not activity.display
-        await pilot.press("enter")
+        await pilot.press("ctrl+d")
         await pilot.pause()
     screen.executor.shutdown(wait=True)
     assert screen.result.result() == ""
@@ -421,7 +423,7 @@ async def test_startup_header_is_not_rendered_at_zero_widget_width():
         assert any("litecode v0.1.0" in line for line in lines)
         assert any("❯ User: A short startup message" in line for line in lines)
         assert screen.message_width == 168
-        await pilot.press("enter")
+        await pilot.press("ctrl+d")
         await pilot.pause()
     screen.executor.shutdown(wait=True)
     assert screen.result.result() == ""
@@ -455,7 +457,7 @@ async def test_burst_output_follows_bottom_but_manual_history_stays_put():
             screen.write_log(Text(f"last {index}"))
         await pilot.pause()
         assert history.is_vertical_scroll_end
-        await pilot.press("enter")
+        await pilot.press("ctrl+d")
         await pilot.pause()
     screen.executor.shutdown(wait=True)
     assert screen.result.result() == ""
@@ -551,12 +553,12 @@ async def test_replacing_session_clears_screen_and_replays_only_target():
     async with screen.run_test(size=(90, 30)) as pilot:
         await wait_for_input(screen)
         assert "OLD SESSION" in "".join(line.text for line in screen.query_one(RichLog).lines)
-        await pilot.press("enter")
+        await pilot.press("ctrl+d")
         await pilot.pause(0.2)
         await wait_for_input(screen)
         history = "".join(line.text for line in screen.query_one(RichLog).lines)
         assert "TARGET HISTORY" in history and "OLD SESSION" not in history
         assert screen.query_one(TaskInput).text == "" and screen.follow_latest
-        await pilot.press("enter")
+        await pilot.press("ctrl+d")
         await pilot.pause(0.1)
     screen.executor.shutdown(wait=True)

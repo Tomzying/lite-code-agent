@@ -9,10 +9,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import NoReturn
 
+import openai
+import requests
+
 from litecode_agent import global_config_dir
 from litecode_agent.agents.default import AgentConfig, DefaultAgent
 from litecode_agent.agents.utils.prompt_user import _multiline_prompt, select_option
 from litecode_agent.exceptions import (
+    ContextBudgetExceeded,
     FormatError,
     LimitsExceeded,
     OutputTruncated,
@@ -22,15 +26,22 @@ from litecode_agent.exceptions import (
 )
 from litecode_agent.models import get_model
 from litecode_agent.models.catalog import available_models
+from litecode_agent.models.errors import ProviderContextError
+from litecode_agent.models.openai_response_model import ResponseFailure
 from litecode_agent.models.utils.content_string import get_content_string, message_role
 from litecode_agent.protocols import ModelRuntimeControl, PortableHistoryModel
 from litecode_agent.session import SessionError, list_sessions, load_session
 from litecode_agent.terminal import DisplayMode, TerminalUI
-from litecode_agent.terminal.commands import PAUSE_INPUT
+from litecode_agent.terminal.commands import PAUSE_INPUT, is_path_input
+from litecode_agent.terminal.theme import WARNING_COLOR
+from litecode_agent.terminal.ui import format_cost, format_duration, model_label
 from litecode_agent.tools import ToolCall, ToolRegistry, ToolResult
+
+REQUEST_ERRORS = (openai.APIError, requests.RequestException, TimeoutError, ResponseFailure)
 
 
 class InteractiveAgentConfig(AgentConfig):
+    generate_title: bool = False
     session_title_template: str = (
         "Generate a short session title in the user's language for this task. "
         "Return only the title, without quotes, commentary, or tools. Maximum 40 characters.\n\n{{task}}"
@@ -62,6 +73,7 @@ class InteractiveAgent(DefaultAgent):
         self.session_info = {}
         self.model_changes = []
         self._show_resume_task = True
+        self._completion = None
 
     def run(self, task: str = "", *, show_task: bool = True, **kwargs) -> dict:
         self.extra_template_vars["task"] = task[:2000]
@@ -70,9 +82,31 @@ class InteractiveAgent(DefaultAgent):
         return super().run(task, **kwargs)
 
     def _run_loop(self) -> dict:
-        with self.ui.activity("Naming session…") if not self.session_info.get("title") else nullcontext():
+        with (
+            self.ui.activity("Naming session…")
+            if self.config.generate_title and not self.session_info.get("title")
+            else nullcontext()
+        ):
             self.generate_session_title(self.extra_template_vars.get("task", ""))
-        return super()._run_loop()
+        while True:
+            result = super()._run_loop()
+            if not (
+                self.ui.fullscreen
+                and self.stop_requested
+                and self.stop_requested()
+                and result.get("exit_status") == "UserInterruption"
+                and self.config.confirm_exit
+            ):
+                return result
+            self.ui.notice("Stopped", "Enter a new task or /quit. Completed changes are kept.")
+            task = self._prompt_and_handle_slash_commands("", input_kind="stopped").strip()
+            if not task:
+                return result
+            self.messages.pop()
+            self._begin_followup(task)
+            self.add_messages(
+                self.model.format_message(role="user", content=task, extra={"interrupt_type": "UserNewTask"})
+            )
 
     def context_messages(self) -> list[dict]:
         with self.ui.activity("Preparing context…"):
@@ -90,6 +124,8 @@ class InteractiveAgent(DefaultAgent):
         if self.session_info.get("title") or not task.strip():
             return
         self.session_info = {"title": " ".join(task.split())[:60], "title_source": "task"}
+        if not self.config.generate_title:
+            return
         if not getattr(self.model, "supports_session_titles", True) or not callable(
             getattr(type(self.model), "query_summary", None)
         ):
@@ -116,6 +152,10 @@ class InteractiveAgent(DefaultAgent):
                 tools=ToolRegistry([]),
                 **(options | {"request_purpose": "title"}),
             )
+        except REQUEST_ERRORS as error:
+            self.session_info["title_error"] = type(error).__name__
+            self.ui.notice("Session name", "Using the first task as the title.")
+            return
         except (FormatError, OutputTruncated) as error:
             extra = error.messages[0].get("extra", {})
             self.add_cost(extra)
@@ -240,8 +280,42 @@ class InteractiveAgent(DefaultAgent):
         return super().add_messages(*messages)
 
     def query(self) -> dict:
+        while True:
+            try:
+                return self._query_once()
+            except (*REQUEST_ERRORS, ContextBudgetExceeded, ValueError) as error:
+                if not self.ui.fullscreen or not self.config.confirm_exit:
+                    raise
+                if isinstance(error, ValueError) and not str(error).startswith(
+                    ("ChatGPT ", "Credential environment variable ")
+                ):
+                    raise
+                self._check_stop()
+                code = getattr(error, "status_code", None)
+                if isinstance(error, ResponseFailure) and "usage_limit" in str(error):
+                    code = 429
+                hint = {
+                    401: "Check credentials or /login.",
+                    403: "Check model permissions or /model.",
+                    429: "Rate or usage limit reached. Check your allowance before retrying.",
+                }.get(code, "Check your connection, credentials and model settings.")
+                if isinstance(error, ContextBudgetExceeded):
+                    hint = "Context limit reached. Choose a larger model with /model or start over with /clear."
+                self.save(self.config.output_path)
+                self.ui.notice(
+                    f"Request failed · {type(error).__name__}",
+                    hint + "\n/retry to retry · /model to switch · /quit to exit",
+                    style=WARNING_COLOR,
+                )
+                self._prompt_and_handle_slash_commands("", input_kind="recovery")
+                self._check_request_interruption()
+
+    def _query_once(self) -> dict:
         if isinstance(self.model, ModelRuntimeControl):
             self.model.set_interrupt_check(self._check_request_interruption)
+            abort = getattr(self.model, "abort_exceptions", None)
+            if self.ui.fullscreen and abort is not None and ProviderContextError not in abort:
+                self.model.abort_exceptions = [*abort, ProviderContextError]
         compactions = self.memory.compactions
         try:
             try:
@@ -297,18 +371,13 @@ class InteractiveAgent(DefaultAgent):
             return False
 
     def step(self) -> list[dict]:
-        if self.stop_requested and self.stop_requested():
-            raise UserInterruption(
-                {
-                    "role": "exit",
-                    "content": "Stopped by user",
-                    "extra": {"exit_status": "UserInterruption", "submission": ""},
-                }
-            )
+        self._check_stop()
         # Override the step method to handle user interruption
         try:
             self._check_pause()
             message = self.query()
+            if not self.get_tool_calls(message):
+                self._check_stop()
             self._check_pause(message)
             return self.execute_actions(message)
         except KeyboardInterrupt:
@@ -321,7 +390,7 @@ class InteractiveAgent(DefaultAgent):
                 interruption_message = "Temporary interruption caught."
             self._interrupt(f"Interrupted by user: {interruption_message}")
 
-    def _check_request_interruption(self) -> None:
+    def _check_stop(self) -> None:
         if self.stop_requested and self.stop_requested():
             raise UserInterruption(
                 {
@@ -330,6 +399,9 @@ class InteractiveAgent(DefaultAgent):
                     "extra": {"exit_status": "UserInterruption", "submission": ""},
                 }
             )
+
+    def _check_request_interruption(self) -> None:
+        self._check_stop()
         if self.pause_requested and self.pause_requested.is_set():
             self._interrupt("The user requested a pause.", itype="UserPause")
 
@@ -370,6 +442,7 @@ class InteractiveAgent(DefaultAgent):
         submission = None
         try:
             for call in calls:
+                self._check_stop()
                 if self.pause_requested and self.pause_requested.is_set():
                     self._interrupt("The user requested a pause.", itype="UserPause")
                 results.append(self.call_tool(call))
@@ -378,8 +451,14 @@ class InteractiveAgent(DefaultAgent):
                 results.append(ToolResult(output=e.messages[0].get("content", ""), success=True))
             submission = e
         finally:
+            if self.stop_requested and self.stop_requested():
+                results.extend(
+                    ToolResult(output="", success=False, returncode=-1, error="Cancelled by user.")
+                    for _ in calls[len(results) :]
+                )
             # Observations are added even when interrupted: unanswered tool calls break the next query.
             result = self.add_messages(*self.observation_messages(message, results))
+        self._check_stop()
         if submission:
             self._check_for_new_task(submission)
         self.raise_for_protocol_errors(results)
@@ -397,14 +476,11 @@ class InteractiveAgent(DefaultAgent):
                 cost=self.display_cost,
             )
             self._submission_previewed = True
-        # Persist completion before waiting for more input.
-        self.save(
-            self.config.output_path,
-            {"messages": self.messages + [e.messages[0]], "info": e.messages[0].get("extra", {})},
-        )
         if self.config.confirm_exit:
-            self.ui.input_prompt(continuing=True)
+            self._completion = e.messages[0]
             try:
+                self.save(self.config.output_path)
+                self.ui.input_prompt(continuing=True)
                 user_input = self._prompt_and_handle_slash_commands("", _multiline=True).strip()
             except UserInterruption as interruption:
                 completion = e.messages[0].get("extra", {})
@@ -413,26 +489,81 @@ class InteractiveAgent(DefaultAgent):
                     submission=completion.get("submission", ""),
                 )
                 raise
-            if user_input == "/model":
-                return self._check_for_new_task(e)
-            elif user_input:
-                self.start_task()
-                self._submission_previewed = False
-                self.memory.reset(user_input)
-                self.execution_failures.restore({})
+            finally:
+                self._completion = None
+            if user_input:
+                self._begin_followup(user_input)
                 if summary := e.messages[0].get("extra", {}).get("submission"):
                     self.memory.update({"add_findings": [f"Previous task result: {summary[:470]}"]})
-                self.extra_template_vars["task"] = user_input
-                self.n_consecutive_format_errors = 0
                 self._interrupt(f"The user added a new task: {user_input}", itype="UserNewTask")
         raise e
 
+    def _begin_followup(self, task: str) -> None:
+        self.start_task()
+        self._submission_previewed = False
+        self.memory.reset(task)
+        self.execution_failures.restore({})
+        self.extra_template_vars["task"] = task
+        self.n_consecutive_format_errors = 0
+
     def serialize(self, *extra_dicts) -> dict:
+        if self._completion:
+            extra_dicts = (
+                *extra_dicts,
+                {"messages": self.messages + [self._completion], "info": self._completion["extra"]},
+            )
         return super().serialize({"model_changes": self.model_changes, "session": self.session_info}, *extra_dicts)
+
+    @property
+    def display_cost(self) -> float | str:
+        if getattr(getattr(self.model.config, "auth", None), "type", None) == "chatgpt":
+            return f"Subscription · ${self.cost:.4f} known" if self.cost else "Subscription"
+        return super().display_cost
+
+    def _show_usage(self) -> None:
+        events = getattr(self.model, "request_events", [])
+        children = [c for m in self.messages for c in m.get("extra", {}).get("children", [])]
+        lines = [
+            f"{self.n_calls} calls including {sum(c.get('calls', 0) for c in children)} child calls · {format_cost(self.display_cost)}",
+            f"Main session · {len(events)} request attempts · {sum(e.get('status') == 'failed' for e in events)} failed",
+        ]
+        for label, key in (
+            ("Input", "input_tokens"),
+            ("  Cached input", "cache_read_tokens"),
+            ("Output", "output_tokens"),
+            ("  Reasoning", "reasoning_tokens"),
+        ):
+            counts = [e["usage"][key] for e in events if e.get("usage", {}).get(key) is not None]
+            value = f"{sum(counts):,}" if counts else "—"
+            if counts and len(counts) < len(events):
+                value += f" ({len(counts)}/{len(events)} reported)"
+            lines.append(f"{label:<18} {value}")
+        lines.append(f"Compactions {self.memory.compactions} · Task time {format_duration(self.task_elapsed)}")
+        self.ui.notice("Session usage", "\n".join(lines))
+
+    def _show_status(self) -> None:
+        path = self.config.output_path
+        workspace = getattr(self.env, "workspace", None) or getattr(self.env.config, "cwd", None) or Path.cwd()
+        context = f"≈ {self.last_request_tokens:,}" if self.last_request_tokens is not None else "—"
+        self.ui.notice(
+            "Session status",
+            f"{self.session_info.get('title') or 'Untitled'} · {model_label(self.model)}\n"
+            f"Workspace  {workspace} · {type(self.env).__name__}\n"
+            f"Context    {context} / {self.input_budget():,} · compact at {self.compaction_threshold():,}\n"
+            f"Calls      {self.n_calls}/{self.config.step_limit or '∞'} · {format_cost(self.display_cost)}\n"
+            f"Tools      {', '.join(self.tools.names) or 'none'}\n"
+            f"Trajectory {path or 'not configured'}",
+        )
 
     def handle_command(self, text: str) -> str | None:
         command, _, argument = text.strip().partition(" ")
         argument = argument.strip()
+        if command == "/usage":
+            self._show_usage()
+            return ""
+        if command == "/status":
+            self._show_status()
+            return ""
         if command in {"/", "/help"}:
             self.ui.command_help(multiline=True)
             return ""
@@ -440,7 +571,14 @@ class InteractiveAgent(DefaultAgent):
             if self.auth_handler is None:
                 self.ui.notice("Account commands unavailable", "Use litecode-extra auth --help")
             else:
-                self.auth_handler(command[1:], argument)
+                try:
+                    self.auth_handler(command[1:], argument)
+                except (requests.RequestException, TimeoutError, ValueError) as error:
+                    self.ui.notice(
+                        "Account action failed",
+                        f"{type(error).__name__} · Check /account and retry.",
+                        style=WARNING_COLOR,
+                    )
             return ""
         if command == "/model":
             return "/model" if self._model_command(argument) else ""
@@ -476,7 +614,7 @@ class InteractiveAgent(DefaultAgent):
                     "extra": {"exit_status": "UserInterruption", "submission": ""},
                 }
             )
-        if command.startswith("/"):
+        if command.startswith("/") and not is_path_input(text):
             self.ui.notice("Unknown command", "Type / to see available commands.")
             return ""
         return None
@@ -580,7 +718,7 @@ class InteractiveAgent(DefaultAgent):
                 self.ui.notice(
                     "Session selection cancelled",
                     "Back in the current session. Enter a task or command.\n"
-                    "If the task is complete, empty Enter exits.",
+                    + ("Use /quit to exit." if self.ui.fullscreen else "If the task is complete, empty Enter exits."),
                 )
                 return
             argument = str(sessions[options.index(selection)].path)
@@ -624,14 +762,19 @@ class InteractiveAgent(DefaultAgent):
                 user_input = "/quit"
             if user_input == PAUSE_INPUT:
                 self._interrupt("The user requested a pause.", itype="UserPause")
+            if input_kind == "recovery" and user_input.strip() == "/retry":
+                return "/retry"
             handled = self.handle_command(user_input)
             if handled is None:
+                if input_kind == "recovery":
+                    self.ui.notice("Request paused", "Use /retry, /model or /quit.")
+                    continue
                 if user_input.startswith("!"):
                     self._run_shell_command(user_input[1:].lstrip())
                     continue
                 return user_input
-            if handled:
-                return handled
+            if handled == "/model" and input_kind == "recovery":
+                self.ui.notice("Request paused", "Use /retry when ready.")
 
     def _run_shell_command(self, command: str) -> None:
         if not command:
@@ -649,5 +792,6 @@ class InteractiveAgent(DefaultAgent):
                 "tool_summary": command,
                 "returncode": result.returncode,
                 "raw_output": result.output,
+                "exception_info": result.error,
             }
         )

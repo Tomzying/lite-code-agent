@@ -11,11 +11,15 @@ from rich.text import Text
 
 from litecode_agent.terminal.commands import COMMANDS, USER_ICON
 from litecode_agent.terminal.theme import (
+    ACCENT,
     AGENT_COLOR,
     ERROR_COLOR,
     NOTICE_COLOR,
+    SUCCESS_COLOR,
+    TEXT_COLOR,
     THEME,
     TOOL_COLOR,
+    WARNING_COLOR,
 )
 from litecode_agent.terminal.theme import LitecodeMarkdown as Markdown
 
@@ -55,7 +59,7 @@ def model_label(model, *, resolved: bool = True) -> str:
 
 def message_parts(role: str, content: str, width: int, *, markdown: bool = True) -> list:
     label = f"{USER_ICON} User:" if role == "user" else "◆ Agent:"
-    color = AGENT_COLOR
+    color = ACCENT if role == "user" else AGENT_COLOR
     block = (
         "\n" in content
         or Text(label + " " + content).cell_len > width
@@ -65,15 +69,13 @@ def message_parts(role: str, content: str, width: int, *, markdown: bool = True)
         parts = [
             AgentMarkdown("**◆ Agent:** " + content)
             if role != "user" and markdown
-            else Text.assemble(
-                (label + " ", f"bold {color}"), (content, f"bold {AGENT_COLOR}" if role == "user" else "")
-            )
+            else Text.assemble((label + " ", f"bold {color}"), (content, TEXT_COLOR if role == "user" else ""))
         ]
     else:
         body = (
             AgentMarkdown(content)
             if role != "user" and markdown
-            else Text(content, style=f"bold {AGENT_COLOR}" if role == "user" else "")
+            else Text(content, style=TEXT_COLOR if role == "user" else "")
         )
         parts = [Text(label, style=f"bold {color}"), Text(""), Padding(body, (0, 0, 0, 2))]
     return parts
@@ -109,10 +111,11 @@ class TerminalUI:
         self, path: Path | str, *, messages: int, steps: int, cost: float | str, waiting_for_task: bool = False
     ) -> None:
         if self.mode != "quiet":
+            exit_hint = "/quit exits" if self.fullscreen else "empty Enter exits"
             self.notice(
                 "Session restored",
                 f"{messages} messages   {steps} calls   {format_cost(cost)}\n{self._short_path(path)}"
-                + ("\nEnter a new task to continue · empty Enter exits" if waiting_for_task else ""),
+                + (f"\nEnter a new task to continue · {exit_hint}" if waiting_for_task else ""),
             )
 
     def workspace(self, path: Path | str, *, sandbox: str, network: str) -> None:
@@ -153,7 +156,12 @@ class TerminalUI:
             "Commands",
             rows + "\n\n!command run shell directly   Delete ! return to Agent\n"
             "Enter send   Ctrl+J or Esc+Enter newline   Ctrl+V paste text/image   Esc Esc pause\n"
-            "After completion: enter a new task, or empty Enter to finish.",
+            + (
+                "Ctrl+C copy / clear draft / stop task · Ctrl+D on empty input exits · Ctrl+Q quit\n"
+                "Shift+Enter newline · Ctrl+Z undo · /retry after a request failure"
+                if self.fullscreen
+                else "After completion: enter a new task, or empty Enter to finish."
+            ),
         )
 
     def system(self, content: str) -> None:
@@ -181,19 +189,30 @@ class TerminalUI:
 
     def tool_result(self, extra: dict) -> None:
         success = extra.get("returncode") == 0
-        if self.mode == "quiet" and success:
-            return
         name = extra.get("tool_name", "tool")
         facts = self._result_facts(extra)
+        children = extra.get("children", [])
+        answered = sum(c.get("status") == "Answered" for c in children)
+        partial = 0 < answered < len(children)
+        if self.mode == "quiet" and success and not partial:
+            return
+        if children:
+            facts.append(f"{answered}/{len(children)} answered")
         self.console.print(
             Padding(
                 Text(
-                    f"{'✓' if success else '✗'} {name}" + (f" · {' · '.join(facts)}" if facts else ""),
-                    style=TOOL_COLOR if success else ERROR_COLOR,
+                    f"{'⚠' if partial else '✓' if success else '✗'} {name}"
+                    + (f" · {' · '.join(facts)}" if facts else ""),
+                    style=WARNING_COLOR if partial else SUCCESS_COLOR if success else ERROR_COLOR,
                 ),
                 (0, 0, 0, 2),
             )
         )
+        for i, child in enumerate(children, 1):
+            if child.get("status") != "Answered":
+                self.console.print(
+                    Text(f"    Investigator {i} · {child.get('status', 'unknown')}", style=WARNING_COLOR)
+                )
         output = extra.get("raw_output", "").rstrip("\n")
         if output and (
             self.mode == "verbose" or not success or name in {"bash", "read_file", "search_code", "git_diff"}
@@ -225,7 +244,13 @@ class TerminalUI:
     ) -> None:
         details = extra.get("submission_details", {})
         status = details.get("status") or extra.get("task_status") or extra.get("exit_status", "finished")
-        color = TOOL_COLOR if status in {"completed", "Submitted", "Success", "blocked"} else ERROR_COLOR
+        color = (
+            SUCCESS_COLOR
+            if status in {"completed", "Submitted", "Success"}
+            else WARNING_COLOR
+            if status == "blocked"
+            else ERROR_COLOR
+        )
         summary = details.get("summary") or extra.get("submission") or content
         self.message("agent", summary or "")
         if tests := details.get("tests"):

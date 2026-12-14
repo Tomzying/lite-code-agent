@@ -94,7 +94,10 @@ def new_session_path(directory: Path) -> Path:
 
 
 def list_sessions(directory: Path, current: Path | None = None) -> list[Session]:
-    paths = set((directory / "sessions").rglob("*.json"))
+    root = directory / "sessions"
+    paths = {
+        p for p in root.rglob("*.json") if not any(part.endswith(".outputs") for part in p.relative_to(root).parts)
+    }
     legacy = directory / "last_litecode_run.traj.json"
     if legacy.is_file():
         paths.add(legacy)
