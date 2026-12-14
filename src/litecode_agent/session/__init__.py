@@ -61,7 +61,9 @@ class Session:
             model["model_class"] = saved["model_type"]
         if saved.get("environment_type"):
             environment["environment_class"] = saved["environment_type"]
-        tools = self.data.get("tool_configs") or [{"type": name} for name in saved.get("tools", [])]
+        tools = self.data.get("tool_configs")
+        if tools is None:
+            tools = [{"type": name} for name in saved.get("tools", [])]
         tools = [tool for tool in tools if tool.get("type") not in {"submit", "litecode_agent.tools.submit.SubmitTool"}]
         return {"agent": agent, "model": model, "environment": environment, "tools": tools}
 

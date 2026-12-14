@@ -5,7 +5,7 @@ import pytest
 from litecode_agent.agents.default import DefaultAgent
 from litecode_agent.memory import MemoryConfig, WorkingMemory
 from litecode_agent.models.test_models import DeterministicModel, make_output
-from litecode_agent.tools import ToolArgumentError, ToolCall, ToolContext, ToolRegistry, ToolResult
+from litecode_agent.tools import ToolArgumentError, ToolCall, ToolContext, ToolRegistry, ToolResult, get_tools
 from litecode_agent.tools.update_memory import UpdateMemoryTool
 
 
@@ -88,6 +88,28 @@ def test_context_compaction_preserves_full_history_and_tool_pairs():
     assert "<memory>" in context[2]["content"] and context[-1]["content"] == recent_output
     assert memory.compactions == 1 and memory.omitted_messages == 2
     assert memory.state.summary == "old result" and memory.summary_covered == 2
+
+
+@pytest.mark.parametrize(("covered", "accepted"), [(2, False), (3, True), (4, True)])
+def test_partial_summary_must_end_after_all_tool_results(covered, accepted):
+    memory = WorkingMemory(MemoryConfig(enabled=True, keep_recent_turns=1))
+    messages = [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "task"},
+        {"role": "assistant", "tool_calls": [{"id": "a"}, {"id": "b"}]},
+        tool_message("a", "first"),
+        tool_message("b", "second"),
+        {"role": "assistant", "content": "next"},
+        {"role": "assistant", "content": "recent"},
+    ]
+    context = memory.build_context(
+        messages,
+        {"role": "user"},
+        lambda previous, pending: {"text": "summary", "covered": covered},
+        compact_threshold=1,
+    )
+    assert memory.summary_covered == (covered if accepted else 0)
+    assert context[3:] == messages[2 + memory.summary_covered :]
 
 
 def test_disabled_memory_does_not_change_model_context():
@@ -189,3 +211,30 @@ def test_memory_serialization_contains_context_statistics():
         "compaction_events": [],
         "estimate_approximate": True,
     }
+
+
+@pytest.mark.parametrize(("tool", "enabled"), [("read_output", True), ("bash", False)])
+def test_agent_prunes_old_output_only_when_read_output_is_available(tool, enabled):
+    agent = DefaultAgent(
+        DeterministicModel(outputs=[]),
+        UnusedEnvironment(),
+        system_template="sys",
+        instance_template="task",
+        memory={"enabled": True},
+        tools=get_tools([{"type": tool}]),
+    )
+    old = tool_message("old", "useful tail")
+    old["extra"]["output_id"] = "log-1"
+    agent.messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "task"},
+        {"role": "assistant", "content": "old"},
+        old,
+        {"role": "assistant", "content": "new"},
+    ]
+    content = agent.context_messages()[4]["content"]
+    if enabled:
+        assert "read_output" in content and "log-1" in content
+    else:
+        assert content == "useful tail"
+    assert old["content"] == "useful tail"

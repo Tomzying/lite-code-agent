@@ -12,6 +12,6 @@ class ProgressTrackingAgent(DefaultAgent):
         self.progress_manager = progress_manager
         self.instance_id = instance_id
 
-    def step(self) -> dict:
+    def step(self) -> list[dict]:
         self.progress_manager.update_instance_status(self.instance_id, f"Step {self.n_calls + 1:3d} (${self.cost:.2f})")
         return super().step()

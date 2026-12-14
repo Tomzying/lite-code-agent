@@ -8,8 +8,8 @@ from typing import Any, Literal
 import litellm
 
 from litecode_agent.exceptions import FormatError, OutputTruncated
-from litecode_agent.models import GLOBAL_MODEL_STATS
 from litecode_agent.models.config import BudgetModelConfig
+from litecode_agent.models.runtime import query_with_retries
 from litecode_agent.models.utils.actions_toolcall_response import (
     finish_reason_from_responses_api,
     format_toolcall_observation_messages,
@@ -17,7 +17,6 @@ from litecode_agent.models.utils.actions_toolcall_response import (
     response_tool_specs,
 )
 from litecode_agent.models.utils.budget import RequestBudgetMixin
-from litecode_agent.models.utils.retry import retry
 from litecode_agent.tools import Tools
 
 logger = logging.getLogger("litecode_agent.models.portkey_response")
@@ -98,12 +97,7 @@ class PortkeyResponseAPIModel(RequestBudgetMixin):
         return result
 
     def query(self, messages: list[dict[str, str]], **kwargs) -> dict:
-        for attempt in retry(logger=logger, abort_exceptions=self.abort_exceptions):
-            with attempt:
-                response = self._query(self._prepare_messages_for_api(messages), **kwargs)
-        self.remember_response_model(response)
-        cost_output = self._calculate_cost(response)
-        GLOBAL_MODEL_STATS.add(cost_output["cost"])
+        response, cost_output = query_with_retries(self, messages, logger, **kwargs)
         try:
             actions = self._parse_actions(response)
         except (FormatError, OutputTruncated) as e:

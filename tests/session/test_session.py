@@ -56,6 +56,8 @@ def test_load_session_validates_and_reconstructs_runtime_config(tmp_path, tool_c
     assert config["model"] == {"model_name": "provider/model", "model_class": "pkg.Model"}
     assert config["environment"]["environment_class"] == "pkg.Environment"
     assert config["tools"] == [{"type": "bash"}]
+    session.data["tool_configs"] = []
+    assert session.runtime_config()["tools"] == []
 
 
 @pytest.mark.parametrize("data", [{}, {"trajectory_format": "lite-code-agent-1", "messages": []}])

@@ -25,7 +25,7 @@ from litecode_agent.models.catalog import available_models
 from litecode_agent.models.utils.content_string import get_content_string, message_role
 from litecode_agent.protocols import ModelRuntimeControl, PortableHistoryModel
 from litecode_agent.session import SessionError, list_sessions, load_session
-from litecode_agent.terminal import DisplayMode, TerminalUI, console
+from litecode_agent.terminal import DisplayMode, TerminalUI
 from litecode_agent.terminal.commands import PAUSE_INPUT
 from litecode_agent.tools import ToolCall, ToolRegistry, ToolResult
 
@@ -238,10 +238,6 @@ class InteractiveAgent(DefaultAgent):
             ):
                 self.ui.feedback(content)
         return super().add_messages(*messages)
-
-    @staticmethod
-    def _print_tool_output(extra: dict) -> None:
-        TerminalUI(output=console).tool_result(extra)
 
     def query(self) -> dict:
         if isinstance(self.model, ModelRuntimeControl):

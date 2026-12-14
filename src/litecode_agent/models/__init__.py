@@ -6,6 +6,8 @@ import copy
 import importlib
 import os
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from litecode_agent import Model
 
@@ -22,13 +24,34 @@ class GlobalModelStats:
         if (self.cost_limit > 0 or self.call_limit > 0) and not os.getenv("LITECODE_SILENT_STARTUP"):
             print(f"Global cost/call limit: ${self.cost_limit:.4f} / {self.call_limit}")
 
-    def add(self, cost: float) -> None:
-        """Add a model call with its cost, checking limits."""
+    def _begin_call(self) -> None:
+        with self._lock:
+            if 0 < self.call_limit <= self._n_calls or 0 < self.cost_limit < self._cost:
+                raise RuntimeError(f"Global cost/call limit exceeded: ${self._cost:.4f} / {self._n_calls}")
+            self._n_calls += 1
+
+    @contextmanager
+    def reserve_call(self) -> Iterator[None]:
+        """Reserve one logical query across retries. Release it if no response arrives."""
+        self._begin_call()
+        completed = False
+        try:
+            yield
+            completed = True
+        finally:
+            if not completed:
+                with self._lock:
+                    self._n_calls -= 1
+
+    def add_cost(self, cost: float) -> None:
         with self._lock:
             self._cost += cost
-            self._n_calls += 1
-        if 0 < self.cost_limit < self._cost or 0 < self.call_limit < self._n_calls + 1:
-            raise RuntimeError(f"Global cost/call limit exceeded: ${self._cost:.4f} / {self._n_calls}")
+            if 0 < self.cost_limit < self._cost:
+                raise RuntimeError(f"Global cost/call limit exceeded: ${self._cost:.4f} / {self._n_calls}")
+
+    def add(self, cost: float) -> None:
+        self._begin_call()
+        self.add_cost(cost)
 
     @property
     def cost(self) -> float:

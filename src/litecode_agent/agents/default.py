@@ -487,6 +487,10 @@ class DefaultAgent:
             return self.model.output_limit_options(limit)
         return {"max_tokens": limit}
 
+    @property
+    def can_read_output(self) -> bool:
+        return "read_output" in self.tools and getattr(self.model, "budget_style", "") != "text"
+
     def context_messages(self) -> list[dict]:
         kwargs = {}
         if isinstance(self.memory, WorkingMemory):
@@ -495,6 +499,7 @@ class DefaultAgent:
                 "estimator": lambda messages: self.request_estimate(messages, self.tools)["tokens"],
                 "input_budget": self.input_budget(),
                 "compact_threshold": self.compaction_threshold(),
+                "can_read_output": self.can_read_output,
             }
         return self.memory.build_context(
             denoise_failures(self.messages, self.execution_failures.records),
@@ -664,7 +669,7 @@ class DefaultAgent:
                 output_id = self.output_store.save(raw)
                 note = f"\nFull captured output: {output_id}. " + (
                     "Use read_output(output_id=..., start_line=..., max_lines=...)."
-                    if "read_output" in self.tools
+                    if self.can_read_output
                     else "Narrow the next request to retrieve the relevant output."
                 )
                 result.metadata |= {

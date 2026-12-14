@@ -576,6 +576,7 @@ def test_output_file_is_created(tmp_path, agent_class):
         timeout=30,
     )
     assert process.returncode == 0, process.stdout + process.stderr
+    assert "LocalEnvironment · network unmanaged" in strip_ansi_codes(process.stdout)
     assert (tmp_path / "result.txt").read_text() == "saved\n"
     session = load_session(output_file)
     assert session.data["info"]["exit_status"] == "Answered"
@@ -583,3 +584,48 @@ def test_output_file_is_created(tmp_path, agent_class):
     assert session.data["messages"][-1]["content"] == "Created result.txt"
     assert session.runtime_config()["model"]["model_class"] == "litecode_agent.models.test_models.DeterministicModel"
     assert session.runtime_config()["environment"]["cwd"] == str(tmp_path)
+
+
+def test_resume_keeps_saved_settings_unless_explicitly_overridden(tmp_path):
+    path = tmp_path / "saved.traj.json"
+    path.write_text(
+        json.dumps(
+            {
+                "trajectory_format": "lite-code-agent-1",
+                "messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": "previous"}],
+                "info": {
+                    "config": {
+                        "agent_type": "default",
+                        "agent": {"system_template": "sys", "instance_template": "{{task}}", "cost_limit": 9},
+                        "environment_type": "litecode_agent.environments.local.LocalEnvironment",
+                        "environment": {"cwd": str(tmp_path)},
+                        "model_type": "deterministic",
+                        "model": {
+                            "model_name": "offline",
+                            "outputs": [{"role": "assistant", "content": "done", "extra": {"actions": []}}],
+                        },
+                        "tools": ["bash"],
+                    }
+                },
+            }
+        )
+    )
+
+    def resume(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-m", "litecode_agent", "--resume", str(path), "-t", "next", *args],
+            env=os.environ | {"LITECODE_GLOBAL_CONFIG_DIR": str(tmp_path), "LITECODE_CONFIGURED": "true"},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    rejected = resume()
+    assert rejected.returncode != 0 and "--unsafe-local" in strip_ansi_codes(rejected.stderr)
+    resume("--unsafe-local").check_returncode()
+    config = json.loads(path.read_text())["info"]["config"]
+    assert config["tools"] == ["bash"] and config["agent"]["cost_limit"] == 9
+    assert config["environment"]["cwd"] == str(tmp_path)
+    resume("--unsafe-local", "-c", 'tools=[{"type":"read_file"}]', "-l", "8").check_returncode()
+    config = json.loads(path.read_text())["info"]["config"]
+    assert config["tools"] == ["read_file"] and config["agent"]["cost_limit"] == 8

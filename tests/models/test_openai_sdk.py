@@ -10,7 +10,7 @@ import pytest
 from litecode_agent.agents.default import DefaultAgent
 from litecode_agent.environments.local import LocalEnvironment
 from litecode_agent.exceptions import FormatError, OutputTruncated, TimeExceeded, UserInterruption
-from litecode_agent.models import get_model
+from litecode_agent.models import GLOBAL_MODEL_STATS, get_model
 from litecode_agent.models.openai_response_model import OpenAIResponseModel, ResponseFailure
 from litecode_agent.run.benchmarks.harness_worker import litecode_usage
 from litecode_agent.tools import ToolRegistry
@@ -194,6 +194,20 @@ def test_switching_connections_does_not_inherit_account_credentials(tmp_path):
     agent.auth_handler = lambda action, profile: dispatched.append((action, profile))
     assert agent.handle_command("/login work") == "" and dispatched == [("login", "work")]
     assert agent.n_calls == 0 and len(agent.messages) == 1
+
+
+def test_global_limit_blocks_another_request_before_it_reaches_the_server(sdk_server, reset_global_stats):
+    base, calls = sdk_server
+    model = sdk_model(base)
+    previous_limit = GLOBAL_MODEL_STATS.call_limit
+    GLOBAL_MODEL_STATS.call_limit = 1
+    try:
+        assert model.query([])["status"] == "completed"
+        with pytest.raises(RuntimeError, match="Global cost/call limit exceeded"):
+            model.query([])
+        assert len(calls) == len(model.request_events) == GLOBAL_MODEL_STATS.n_calls == 1
+    finally:
+        GLOBAL_MODEL_STATS.call_limit = previous_limit
 
 
 def test_retry_is_owned_by_runtime_and_failed_attempts_remain_unknown(sdk_server):

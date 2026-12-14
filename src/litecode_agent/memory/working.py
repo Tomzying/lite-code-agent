@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Callable
+from itertools import accumulate
 from typing import Any
 
 from litecode_agent.exceptions import ContextBudgetExceeded, InterruptAgentFlow
@@ -113,6 +114,7 @@ class WorkingMemory:
         estimator: Callable | None = None,
         input_budget: int | None = None,
         compact_threshold: int | None = None,
+        can_read_output: bool = False,
     ) -> list[dict]:
         context = copy.deepcopy(messages)
         if not self.config.enabled:
@@ -126,7 +128,7 @@ class WorkingMemory:
         )
         turns = self._turns(context[2:])
         # Only recoverable old outputs can be cleared; the active group stays intact.
-        for turn in turns[:-1]:
+        for turn in turns[:-1] if can_read_output else []:
             for message in turn:
                 extra = message.get("extra", {})
                 if extra.get("output_id") and "raw_output" in extra and not extra.get("failure_event"):
@@ -193,9 +195,7 @@ class WorkingMemory:
                         or (self.config.summary_max_chars is not None and len(text) > self.config.summary_max_chars)
                     ):
                         raise ValueError("Compaction summary is empty or exceeds its character budget")
-                    boundaries = {
-                        sum(len(t) for t in self._turns(pending)[: i + 1]) for i in range(len(self._turns(pending)))
-                    }
+                    boundaries = set(accumulate(map(len, self._turns(pending))))
                     if covered_count not in boundaries:
                         raise ValueError("Compaction coverage must end at a complete group")
                     covered = self.summary_covered + covered_count
@@ -272,19 +272,6 @@ class WorkingMemory:
                 turns.append([])
             turns[-1].append(message)
         return turns
-
-    def _truncate_tool_output(self, message: dict) -> dict:
-        if message.get("extra", {}).get("output_processed") or "raw_output" not in message.get("extra", {}):
-            return message
-        key = "output" if message.get("type") == "function_call_output" else "content"
-        if not isinstance(content := message.get(key), str) or len(content) <= self.config.max_tool_output_chars:
-            return message
-        half = (self.config.max_tool_output_chars - 100) // 2
-        message[key] = (
-            f"{content[:half]}\n\n... tool output compacted; {len(content) - 2 * half} characters omitted ...\n\n"
-            f"{content[-half:]}"
-        )
-        return message
 
 
 __all__ = ["WorkingMemory"]

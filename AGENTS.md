@@ -4,18 +4,31 @@
 - It is derived from mini-swe-agent; the goal is still the simplest, smallest,
   most readable agent that does the job.
 
-The project is structured as
+Source layout under `src/litecode_agent/`
 
-```bash
-litecode_agent/protocols  # Protocols/interfaces for all base classes
-litecode_agent/agents     # Agent control flow & loop
-litecode_agent/environments  # Executing agent actions
-litecode_agent/models     # LM interfaces
-litecode_agent/run        # Run scripts that serve as an entry point
-litecode_agent/tools      # (reserved) Tool protocol & ToolRegistry
-litecode_agent/memory     # (reserved) memory system
-litecode_agent/session    # (reserved) session persistence & resume
+```text
+protocols.py      Model, Environment and Agent interfaces
+agents/           Agent loop, interactive execution and failure tracking
+auth/             Credential providers, ChatGPT login and local storage
+config/           YAML presets, templates and configuration resolution
+environments/     macOS Seatbelt, local, container and remote execution
+memory/           Working memory, context budgets and history compaction
+models/           Provider adapters, request tracking and message formats
+run/              CLI entry points, utilities and benchmark runners
+session/          Trajectory storage, discovery and resume settings
+terminal/         Full-screen and scrolling interfaces, slash commands
+tools/            Tool protocol, registry, file operations and output logs
+utils/            Shared logging and serialization helpers
 ```
+
+- `run/litecode.py` selects the runtime. Fresh sessions use `config/litecode.yaml`
+  by default. On `--resume`, explicit config files and CLI flags override saved settings.
+- Tool availability depends on the active registry. Keep prompts and history
+  compaction consistent with the tools the model can call.
+- Keep local execution sandboxed by default. Unrestricted local execution
+  through the CLI requires `--unsafe-local`.
+- Run `ruff check src tests` and `pytest -m "not external"` for core checks.
+  For noninteractive test runs, set `LITECODE_CONFIGURED=true` as in CI.
 
 - The project embraces polymorphism: Every individual class should be simple, but we offer alternatives
 - Every use case should start with a run script, that picks one agent, environment, and model class to run

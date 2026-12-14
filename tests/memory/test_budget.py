@@ -144,7 +144,7 @@ def test_pruning_recoverable_logs_preserves_latest_group_and_user_constraints():
         {"role": "tool", "tool_call_id": "new", "content": "active failure"},
     ]
     before = copy.deepcopy(messages)
-    context = memory.build_context(messages, {"role": "user", "content": memory.render()})
+    context = memory.build_context(messages, {"role": "user", "content": memory.render()}, can_read_output=True)
     assert messages == before and "log-1" in context[4]["content"]
     assert context[-1]["content"] == "active failure" and any(
         m.get("content") == "Do not modify tests" for m in context

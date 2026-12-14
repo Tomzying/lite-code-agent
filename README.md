@@ -28,7 +28,7 @@
 - **最小权限与敏感边界封锁**：默认禁网，仅放行工作区与临时目录写权限；显式封锁 `.git`（含 git worktree 指向目录）、`.env`、`.agents`、`~/.ssh`、`~/.aws` 与 `/Library/Keychains` 读写，并净化 `DYLD_INSERT_LIBRARIES`、`LD_PRELOAD`、`BASH_ENV`、`PYTHONPATH` 等注入环境变量。
 
 ### 3. 三级上下文管理体系
-- **L1 长输出旁路落盘**：超长工具输出自动落盘到宿主机 `OutputStore`（[`output_store.py`](src/litecode_agent/tools/output_store.py)），进入后续轮次后自动坍缩为极短的 `output_id` 指针，支持通过 `read_output`（[`read_output.py`](src/litecode_agent/tools/read_output.py)）按行/字符偏移分页回查。
+- **L1 长输出旁路落盘**：超长工具输出自动落盘到宿主机 `OutputStore`（[`output_store.py`](src/litecode_agent/tools/output_store.py)），默认在上下文中保留截断后的内容。启用工作记忆且模型可调用 [`read_output`](src/litecode_agent/tools/read_output.py) 时，旧轮次中可回查的非失败输出会折叠为 `output_id`，供模型分页读取。
 - **L2 结构化工作记忆**：`WorkingMemory`（[`working.py`](src/litecode_agent/memory/working.py)）自动追踪搜索发现、文件改动、测试结果与执行阻塞记录，并以只读数据块注入上下文。
 - **L3 预算驱动增量压缩**：结合模型上下文窗口动态推导输入/输出 Token 预算（[`budget.py`](src/litecode_agent/models/utils/budget.py)），在完整交互轮边界执行带预算校验与失败指纹防重机制的增量摘要（[`default.py`](src/litecode_agent/agents/default.py)）。
 

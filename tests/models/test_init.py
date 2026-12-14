@@ -187,3 +187,31 @@ class TestGlobalModelStats:
             GlobalModelStats()
             captured = capsys.readouterr()
             assert "Global cost/call limit" not in captured.out
+
+
+def test_global_call_limit_accepts_last_call_and_rejects_excess_without_charging():
+    stats = GlobalModelStats()
+    stats.call_limit = 1
+    stats.add(0.25)
+    with pytest.raises(RuntimeError, match="Global cost/call limit exceeded"):
+        stats.add(1)
+    assert stats.n_calls == 1 and stats.cost == 0.25
+
+
+def test_global_call_reservation_blocks_competitors_and_releases_failed_queries():
+    stats = GlobalModelStats()
+    stats.call_limit = 1
+
+    def fail_query() -> None:
+        with stats.reserve_call():
+            with pytest.raises(RuntimeError, match="Global cost/call limit exceeded"):
+                with stats.reserve_call():
+                    pytest.fail("A concurrent request started without a slot")
+            raise ValueError("no response")
+
+    with pytest.raises(ValueError, match="no response"):
+        fail_query()
+    with stats.reserve_call():
+        assert stats.n_calls == 1
+    stats.add_cost(0.5)
+    assert stats.n_calls == 1 and stats.cost == 0.5

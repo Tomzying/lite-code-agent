@@ -11,12 +11,13 @@ from typing import Any
 
 import typer
 
-from litecode_agent import __version__, global_config_dir
+from litecode_agent import Environment, __version__, global_config_dir
 from litecode_agent.agents import get_agent
 from litecode_agent.agents.interactive import InteractiveAgent
 from litecode_agent.agents.utils.prompt_user import _multiline_prompt
 from litecode_agent.config import builtin_config_dir, get_config_from_spec
 from litecode_agent.environments import get_environment
+from litecode_agent.environments.local import LocalEnvironment
 from litecode_agent.environments.sandbox import SandboxEnvironment
 from litecode_agent.exceptions import UserInterruption
 from litecode_agent.models import get_model
@@ -44,7 +45,7 @@ _CONFIG_SPEC_HELP_TEXT = """Path to config files, filenames, or key-value pairs.
 [bold red]IMPORTANT:[/bold red] [red]If you set this option, the default config file will not be used.[/red]
 So you need to explicitly set it e.g., with [bold green]-c litecode.yaml <other options>[/bold green]
 
-Multiple configs will be recursively merged.
+Multiple configs will be recursively merged. With --resume, only explicit options override saved settings.
 
 Examples:
 
@@ -58,6 +59,12 @@ Examples:
 app = typer.Typer(rich_markup_mode="rich", add_completion=False)
 
 
+def _network_status(env: Environment) -> str:
+    if isinstance(env, SandboxEnvironment):
+        return "enabled" if env.config.network_access else "blocked"
+    return "unmanaged" if type(env) is LocalEnvironment else "unknown"
+
+
 # fmt: off
 @app.command(help=_HELP_TEXT)
 def main(
@@ -68,7 +75,7 @@ def main(
     unsafe_local: bool = typer.Option(False, "--unsafe-local", help="Explicitly run unrestricted local commands (no sandbox)"),
     task: str | None = typer.Option(None, "-t", "--task", help="Task/problem statement", show_default=False),
     cost_limit: float | None = typer.Option(None, "-l", "--cost-limit", help="Cost limit. Set to 0 to disable."),
-    config_spec: list[str] = typer.Option([str(DEFAULT_CONFIG_FILE)], "-c", "--config", help=_CONFIG_SPEC_HELP_TEXT),
+    config_spec: list[str] = typer.Option([], "-c", "--config", help=_CONFIG_SPEC_HELP_TEXT),
     output: Path | None = typer.Option(None, "-o", "--output", help="Output trajectory file"),
     display: str | None = typer.Option(None, "--display", help="Output style: default, verbose, quiet, or plain"),
     resume: Path | None = typer.Option(None, "--resume", help="Resume a saved trajectory"),
@@ -90,6 +97,8 @@ def main(
             session = load_session(resume)
         except SessionError as e:
             raise typer.BadParameter(str(e), param_hint="--resume") from e
+    if not session and not config_spec:
+        config_spec = [str(DEFAULT_CONFIG_FILE)]
     configs = ([session.runtime_config()] if session else []) + [get_config_from_spec(spec) for spec in config_spec]
     configs.append({
         "run": {
@@ -155,7 +164,6 @@ def main(
         settings = selected.runtime_config()
         settings.setdefault("agent", {})["output_path"] = selected.path
         settings["agent"]["display_mode"] = ui.mode
-        settings["agent"]["execution_feedback_templates"] = dict(agent.config.execution_feedback_templates)
         settings["agent"]["confirm_exit"] = True
         runtime = build_runtime(settings)
         if not isinstance(runtime[2], InteractiveAgent):
@@ -194,7 +202,7 @@ def main(
             )
             workspace = env.workspace if isinstance(env, SandboxEnvironment) else Path(env_config.get("cwd") or Path.cwd())
             sandbox = "Seatbelt · project writable" if isinstance(env, SandboxEnvironment) else type(env).__name__
-            network = "enabled" if isinstance(env, SandboxEnvironment) and env.config.network_access else "blocked"
+            network = _network_status(env)
             ui.workspace(workspace, sandbox=sandbox, network=network)
             if screen is not None:
                 screen.details = f"{ui._short_path(workspace)} · {sandbox} · net {network}"
@@ -261,9 +269,11 @@ def main(
             return f"{agent.display_cost if isinstance(agent.display_cost, str) else f'${agent.cost:.4f}'} · {context.replace('context ', '')}" + (f" · requested {requested}" if requested != name else "") + (f" · reasoning {reasoning}" if reasoning else "") + f" | {name}"
 
         workspace = env.workspace if isinstance(env, SandboxEnvironment) else Path(env_config.get("cwd") or Path.cwd())
-        sandbox = (f"Seatbelt · network {'enabled' if env.config.network_access else 'blocked'}"
-                   if isinstance(env, SandboxEnvironment) else type(env).__name__)
-        screen = ConversationScreen(run_session, status, details=f"{ui._short_path(workspace)} · {sandbox.replace('Seatbelt · network ', 'sandbox · net ')}", history_path=global_config_dir / "interactive_history.txt")
+        sandbox = "Seatbelt" if isinstance(env, SandboxEnvironment) else type(env).__name__
+        screen = ConversationScreen(
+            run_session, status, details=f"{ui._short_path(workspace)} · {sandbox} · net {_network_status(env)}",
+            history_path=global_config_dir / "interactive_history.txt",
+        )
         ui.console = agent.ui.console = screen.output
         ui.fullscreen = agent.ui.fullscreen = True
         agent.stop_requested = screen.interrupted.is_set

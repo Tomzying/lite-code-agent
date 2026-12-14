@@ -15,6 +15,18 @@ from litecode_agent.models.utils.retry import retry
 logger = logging.getLogger(__name__)
 
 
+def query_with_retries(model, messages: list[dict], logger: logging.Logger, **kwargs) -> tuple[object, dict]:
+    """Run a provider query with one global reservation for all attempts."""
+    with GLOBAL_MODEL_STATS.reserve_call():
+        for attempt in retry(logger=logger, abort_exceptions=model.abort_exceptions):
+            with attempt:
+                response = model._query(model._prepare_messages_for_api(messages), **kwargs)
+    model.remember_response_model(response)
+    cost = model._calculate_cost(response)
+    GLOBAL_MODEL_STATS.add_cost(cost["cost"])
+    return response, cost
+
+
 def serialized_response(response) -> dict | str:
     try:
         return response.model_dump(mode="json") if hasattr(response, "model_dump") else dict(response)
@@ -115,21 +127,31 @@ class ModelRuntime(RequestBudgetMixin):
                 raise TimeExceeded({"role": "exit", "content": "Request time budget exhausted",
                                     "extra": {"exit_status": "TimeExceeded", "submission": ""}})
 
-        for attempt in retry(logger=logger, abort_exceptions=[*self.abort_exceptions, InterruptAgentFlow], interrupt_check=check_request):
-            with attempt:
-                check_request()
-                options = dict(kwargs)
-                if deadline is not None:
-                    configured = kwargs.get("timeout", self.config.model_kwargs.get("timeout", 60))
-                    options["timeout"] = min(configured if isinstance(configured, (int, float)) else 60,
-                                             max(0.001, deadline - time.monotonic()))
-                response = self._tracked_query(self._prepare_messages_for_api(messages),
-                                               attempt_number=attempt.retry_state.attempt_number, **options)
+        with GLOBAL_MODEL_STATS.reserve_call():
+            for attempt in retry(
+                logger=logger,
+                abort_exceptions=[*self.abort_exceptions, InterruptAgentFlow],
+                interrupt_check=check_request,
+            ):
+                with attempt:
+                    check_request()
+                    options = dict(kwargs)
+                    if deadline is not None:
+                        configured = kwargs.get("timeout", self.config.model_kwargs.get("timeout", 60))
+                        options["timeout"] = min(
+                            configured if isinstance(configured, (int, float)) else 60,
+                            max(0.001, deadline - time.monotonic()),
+                        )
+                    response = self._tracked_query(
+                        self._prepare_messages_for_api(messages),
+                        attempt_number=attempt.retry_state.attempt_number,
+                        **options,
+                    )
         raw = serialized_response(response)
         cost_output = self._calculate_cost(response)
         self.request_events[-1].update(cost_usd=cost_output.get("cost") if cost_output.get("cost_known", self.cost_known) else None,
                                        cost_source=cost_output.get("cost_source", "api_price_estimate"))
-        GLOBAL_MODEL_STATS.add(cost_output["cost"])
+        GLOBAL_MODEL_STATS.add_cost(cost_output["cost"])
         try:
             actions = self._parse_actions(response)
         except (FormatError, OutputTruncated) as error:

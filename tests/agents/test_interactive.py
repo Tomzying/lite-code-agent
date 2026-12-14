@@ -285,8 +285,7 @@ def test_limits_exceeded_with_user_continuation(model_factory):
     # interactive terminal, so isatty() must report True).
     with patch.object(InteractiveAgent, "_stdin_is_interactive", return_value=True):
         with mock_prompts(["10", "5.0", ""]):
-            with patch("litecode_agent.agents.interactive.console.print"):
-                info = agent.run("Test limits exceeded with continuation")
+            info = agent.run("Test limits exceeded with continuation")
 
     assert info["exit_status"] == "Submitted"
     assert info["submission"] == "completed after limit increase\n"
@@ -328,8 +327,7 @@ def test_limits_exceeded_multiple_times_with_continuation(model_factory):
     # First limit increase: step_limit=2, then step_limit=10 when exceeded again
     with patch.object(InteractiveAgent, "_stdin_is_interactive", return_value=True):
         with mock_prompts(["2", "100.0", "10", "100.0", ""]):
-            with patch("litecode_agent.agents.interactive.console.print"):
-                info = agent.run("Test multiple limit increases")
+            info = agent.run("Test multiple limit increases")
 
     assert info["exit_status"] == "Submitted"
     assert info["submission"] == "completed after multiple increases\n"
@@ -357,8 +355,7 @@ def test_limits_exceeded_non_interactive_stops_cleanly(model_factory):
 
     with patch.object(InteractiveAgent, "_stdin_is_interactive", return_value=False):
         with patch("builtins.input", side_effect=AssertionError("input() must not be called")) as mock_in:
-            with patch("litecode_agent.agents.interactive.console.print"):
-                info = agent.run("Test non-interactive limit stop")
+            info = agent.run("Test non-interactive limit stop")
 
     assert info["exit_status"] == "LimitsExceeded"
     assert agent.n_calls == 1  # one model call happened, the next was blocked by the limit
@@ -379,9 +376,8 @@ def test_time_exceeded_never_prompts(model_factory):
 
     with patch.object(InteractiveAgent, "_stdin_is_interactive", return_value=True):
         with patch("builtins.input", side_effect=AssertionError("input() must not be called")) as mock_in:
-            with patch("litecode_agent.agents.interactive.console.print"):
-                with pytest.raises(TimeExceeded):
-                    agent.query()
+            with pytest.raises(TimeExceeded):
+                agent.query()
 
     assert agent.n_calls == 0  # limit tripped before any model call
     mock_in.assert_not_called()
