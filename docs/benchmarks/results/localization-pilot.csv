@@ -1,0 +1,16 @@
+id,arm,max_workers,hit1,strict_hit1,recall5,seconds,calls,peak_main,input_tokens,cache_read_tokens,output_tokens,cost_usd,compactions,gold,predicted
+pallets__flask-5014,A,0,1,1,1.0,12.843090249982197,7,6507,27196,5888,816,0.031616992,0,src/flask/blueprints.py,src/flask/blueprints.py
+pallets__flask-5014,B,1,1,1,1.0,28.837589416012634,11,3803,27236,8320,1868,0.03273248,0,src/flask/blueprints.py,src/flask/blueprints.py
+pallets__flask-5014,C,3,1,0,1.0,15.038734666013625,11,3834,26536,6016,1974,0.035168144000000005,0,src/flask/blueprints.py,src/flask/blueprints.py
+pydata__xarray-6938,A,0,1,0,1.0,26.177346916985698,12,12177,102580,37248,1462,0.09366667199999999,0,xarray/core/dataset.py|xarray/core/variable.py,xarray/core/dataset.py|xarray/core/variable.py|xarray/core/dataarray.py
+pydata__xarray-6938,B,1,1,1,0.5,35.40071158402134,12,6475,53988,29696,2353,0.042689944,0,xarray/core/dataset.py|xarray/core/variable.py,xarray/core/dataset.py|xarray/core/dataarray.py
+pydata__xarray-6938,C,3,1,1,0.5,21.31804129097145,13,6607,61229,29312,2432,0.053050888000000004,0,xarray/core/dataset.py|xarray/core/variable.py,xarray/core/dataset.py
+sympy__sympy-14248,A,0,0,0,0.0,32.55340941698523,13,12555,111891,15360,1753,0.13503864000000002,0,sympy/printing/latex.py|sympy/printing/pretty/pretty.py|sympy/printing/str.py,
+sympy__sympy-14248,B,1,1,1,1.0,43.33187074994203,11,5392,29089,11392,3191,0.036497648,0,sympy/printing/latex.py|sympy/printing/pretty/pretty.py|sympy/printing/str.py,sympy/printing/str.py|sympy/printing/latex.py|sympy/printing/pretty/pretty.py
+sympy__sympy-14248,C,3,1,1,1.0,20.008127874985803,12,6158,32962,11904,3299,0.041384376,0,sympy/printing/latex.py|sympy/printing/pretty/pretty.py|sympy/printing/str.py,sympy/printing/str.py|sympy/printing/latex.py|sympy/printing/pretty/pretty.py|sympy/matrices/expressions/matadd.py|sympy/matrices/expressions/matexpr.py
+sphinx-doc__sphinx-8593,A,0,1,0,0.5,9.182370125025045,5,5586,16360,5248,502,0.016886672000000002,0,sphinx/ext/autodoc/__init__.py|sphinx/ext/autodoc/importer.py,sphinx/ext/autodoc/__init__.py
+sphinx-doc__sphinx-8593,B,1,1,1,0.5,32.6039453750127,12,5370,31423,8576,1947,0.03824550400000001,0,sphinx/ext/autodoc/__init__.py|sphinx/ext/autodoc/importer.py,sphinx/ext/autodoc/__init__.py
+sphinx-doc__sphinx-8593,C,3,1,1,0.5,17.729378332966007,13,6318,40235,14976,2350,0.04330682400000001,0,sphinx/ext/autodoc/__init__.py|sphinx/ext/autodoc/importer.py,sphinx/ext/autodoc/__init__.py
+pylint-dev__pylint-6386,A,0,1,1,0.25,29.171082583954558,13,10674,94181,15744,1491,0.11013393600000002,0,pylint/config/argument.py|pylint/config/arguments_manager.py|pylint/config/utils.py|pylint/lint/base_options.py,pylint/lint/base_options.py|pylint/config/callback_actions.py
+pylint-dev__pylint-6386,B,1,0,0,0.0,33.2600999159622,13,5205,43978,12288,2361,0.05172103200000001,0,pylint/config/argument.py|pylint/config/arguments_manager.py|pylint/config/utils.py|pylint/lint/base_options.py,
+pylint-dev__pylint-6386,C,3,1,1,0.75,19.182443082972895,13,5762,44254,14848,2488,0.049321712000000004,0,pylint/config/argument.py|pylint/config/arguments_manager.py|pylint/config/utils.py|pylint/lint/base_options.py,pylint/config/arguments_manager.py|pylint/config/callback_actions.py|pylint/lint/base_options.py|pylint/config/utils.py

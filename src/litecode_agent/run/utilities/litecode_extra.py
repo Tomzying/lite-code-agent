@@ -11,6 +11,7 @@ from importlib import import_module
 from rich.console import Console
 
 subcommands = [
+    ("litecode_agent.run.benchmarks.localization", ["localize"], "Compare file localization with read-only agents"),
     ("litecode_agent.run.utilities.auth", ["auth"], "Connect or disconnect a ChatGPT account"),
     (
         "litecode_agent.run.benchmarks.explicit_edit",
